@@ -2,23 +2,7 @@
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
-#include "esp_mac.h"
 #include "wasmkit_priv.h"
-
-/*
- * QEMU ESP32-S3 does not emulate SAR ADC conversion-done bits, so calling
- * adc_oneshot_read() polls forever. Real ESP32-S3 chips always carry a
- * factory-programmed non-zero base MAC in eFuse.
- */
-static bool is_qemu_no_adc(void)
-{
-    uint8_t mac[6] = { 0 };
-    if (esp_efuse_mac_get_default(mac) != ESP_OK) {
-        return false;
-    }
-    static const uint8_t zero[6] = { 0 };
-    return memcmp(mac, zero, sizeof(mac)) == 0;
-}
 
 static wasmkit_adc_slot_t *get_adc_slot(wasmkit_ctx_t *ctx, int32_t handle)
 {
@@ -140,7 +124,7 @@ static int host_adc_read_raw(void *host_data, void *vm_ctx, const wasmz_val_t *p
     if (!s) {
         WASMKIT_RET_I32(WASMKIT_ERR_INVALID_ARG);
     }
-    if (is_qemu_no_adc()) {
+    if (wasmkit_is_qemu()) {
         WASMKIT_RET_I32(WASMKIT_ERR_UNSUPPORTED);
     }
     int raw = 0;
@@ -162,7 +146,7 @@ static int host_adc_read_mv(void *host_data, void *vm_ctx, const wasmz_val_t *pa
     if (!s) {
         WASMKIT_RET_I32(WASMKIT_ERR_INVALID_ARG);
     }
-    if (is_qemu_no_adc()) {
+    if (wasmkit_is_qemu()) {
         WASMKIT_RET_I32(WASMKIT_ERR_UNSUPPORTED);
     }
     int raw = 0;

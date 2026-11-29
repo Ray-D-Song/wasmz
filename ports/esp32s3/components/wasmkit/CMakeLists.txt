@@ -7,6 +7,10 @@ idf_component_register(
         "src/mod_pwm.c"
         "src/mod_adc.c"
         "src/mod_rgb.c"
+        "src/mod_i2c.c"
+        "src/mod_spi.c"
+        "src/mod_uart.c"
+        "src/mod_nvs.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "src"
     REQUIRES
@@ -15,8 +19,12 @@ idf_component_register(
         esp_driver_gpio
         esp_driver_ledc
         esp_driver_rmt
+        esp_driver_i2c
+        esp_driver_spi
+        esp_driver_uart
         esp_adc
         esp_hw_support
+        nvs_flash
         freertos
         log
 )

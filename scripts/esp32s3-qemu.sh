@@ -67,7 +67,7 @@ cmd = [
     qemu_bin,
     "-nographic",
     "-M", "esp32s3",
-    "-m", "32M",
+    "-m", "8M",
     "-drive", f"file={flash_img},if=mtd,format=raw",
     "-drive", f"file={efuse_img},if=none,format=raw,id=efuse",
     "-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse",

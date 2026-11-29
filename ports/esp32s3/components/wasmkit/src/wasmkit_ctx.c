@@ -1,5 +1,16 @@
 #include <string.h>
+#include "esp_mac.h"
 #include "wasmkit_priv.h"
+
+bool wasmkit_is_qemu(void)
+{
+    uint8_t mac[6] = { 0 };
+    if (esp_efuse_mac_get_default(mac) != ESP_OK) {
+        return false;
+    }
+    static const uint8_t zero[6] = { 0 };
+    return memcmp(mac, zero, sizeof(mac)) == 0;
+}
 
 wasmkit_policy_t wasmkit_policy_default_esp32s3(void)
 {
@@ -21,6 +32,10 @@ wasmkit_policy_t wasmkit_policy_default_esp32s3(void)
         .allow_pwm = true,
         .allow_adc = true,
         .allow_rgb = true,
+        .allow_i2c = true,
+        .allow_spi = true,
+        .allow_uart = true,
+        .allow_nvs = true,
     };
     return pol;
 }
@@ -36,6 +51,10 @@ void wasmkit_ctx_cleanup(wasmkit_ctx_t *ctx)
     if (!ctx) {
         return;
     }
+    wasmkit_nvs_cleanup(ctx);
+    wasmkit_uart_cleanup(ctx);
+    wasmkit_spi_cleanup(ctx);
+    wasmkit_i2c_cleanup(ctx);
     wasmkit_rgb_cleanup(ctx);
     wasmkit_pwm_cleanup(ctx);
     wasmkit_adc_cleanup(ctx);
@@ -62,5 +81,9 @@ wasmz_error_t *wasmkit_register_all(wasmz_linker_t *linker, wasmkit_ctx_t *ctx)
     if (ctx->policy.allow_pwm  && (err = wasmkit_register_pwm(linker, ctx)) != NULL) return err;
     if (ctx->policy.allow_adc  && (err = wasmkit_register_adc(linker, ctx)) != NULL) return err;
     if (ctx->policy.allow_rgb  && (err = wasmkit_register_rgb(linker, ctx)) != NULL) return err;
+    if (ctx->policy.allow_i2c  && (err = wasmkit_register_i2c(linker, ctx)) != NULL) return err;
+    if (ctx->policy.allow_spi  && (err = wasmkit_register_spi(linker, ctx)) != NULL) return err;
+    if (ctx->policy.allow_uart && (err = wasmkit_register_uart(linker, ctx)) != NULL) return err;
+    if (ctx->policy.allow_nvs  && (err = wasmkit_register_nvs(linker, ctx)) != NULL) return err;
     return NULL;
 }

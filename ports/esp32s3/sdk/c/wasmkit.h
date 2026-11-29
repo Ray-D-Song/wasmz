@@ -15,6 +15,7 @@ enum {
     WASMKIT_ERR_IO          = -5,
     WASMKIT_ERR_MEM_OOB     = -6,
     WASMKIT_ERR_UNSUPPORTED = -7,
+    WASMKIT_ERR_NOT_FOUND   = -8,
 };
 
 enum {
@@ -73,5 +74,38 @@ WASMKIT_IMPORT("esp_rgb", "set_pixel")    int32_t esp_rgb_set_pixel(int32_t hand
 WASMKIT_IMPORT("esp_rgb", "show")         int32_t esp_rgb_show(int32_t handle);
 WASMKIT_IMPORT("esp_rgb", "clear")        int32_t esp_rgb_clear(int32_t handle);
 WASMKIT_IMPORT("esp_rgb", "close")        int32_t esp_rgb_close(int32_t handle);
+
+/* ── esp_i2c ── */
+WASMKIT_IMPORT("esp_i2c", "bus_open")     int32_t esp_i2c_bus_open(int32_t port, int32_t sda, int32_t scl, int32_t glitch_cnt);
+WASMKIT_IMPORT("esp_i2c", "probe")        int32_t esp_i2c_probe(int32_t bus, int32_t addr, int32_t timeout_ms);
+WASMKIT_IMPORT("esp_i2c", "dev_add")      int32_t esp_i2c_dev_add(int32_t bus, int32_t addr, int32_t freq_hz);
+WASMKIT_IMPORT("esp_i2c", "write")        int32_t esp_i2c_write(int32_t dev, const void *ptr, int32_t len, int32_t timeout_ms);
+WASMKIT_IMPORT("esp_i2c", "read")         int32_t esp_i2c_read(int32_t dev, void *ptr, int32_t len, int32_t timeout_ms);
+WASMKIT_IMPORT("esp_i2c", "write_read")   int32_t esp_i2c_write_read(int32_t dev, const void *wptr, int32_t wlen, void *rptr, int32_t rlen, int32_t timeout_ms);
+WASMKIT_IMPORT("esp_i2c", "dev_close")    int32_t esp_i2c_dev_close(int32_t dev);
+WASMKIT_IMPORT("esp_i2c", "bus_close")    int32_t esp_i2c_bus_close(int32_t bus);
+
+/* ── esp_spi ── */
+WASMKIT_IMPORT("esp_spi", "bus_open")     int32_t esp_spi_bus_open(int32_t host, int32_t sclk, int32_t mosi, int32_t miso, int32_t max_xfer_sz);
+WASMKIT_IMPORT("esp_spi", "dev_add")      int32_t esp_spi_dev_add(int32_t bus, int32_t cs_pin, int32_t clock_hz, int32_t mode);
+WASMKIT_IMPORT("esp_spi", "transfer")     int32_t esp_spi_transfer(int32_t dev, const void *tx_ptr, void *rx_ptr, int32_t len);
+WASMKIT_IMPORT("esp_spi", "dev_close")    int32_t esp_spi_dev_close(int32_t dev);
+WASMKIT_IMPORT("esp_spi", "bus_close")    int32_t esp_spi_bus_close(int32_t bus);
+
+/* ── esp_uart ── */
+WASMKIT_IMPORT("esp_uart", "open")        int32_t esp_uart_open(int32_t port, int32_t tx, int32_t rx, int32_t baud);
+WASMKIT_IMPORT("esp_uart", "write")       int32_t esp_uart_write(int32_t handle, const void *ptr, int32_t len);
+WASMKIT_IMPORT("esp_uart", "read")        int32_t esp_uart_read(int32_t handle, void *ptr, int32_t max_len, int32_t timeout_ms);
+WASMKIT_IMPORT("esp_uart", "close")       int32_t esp_uart_close(int32_t handle);
+
+/* ── esp_nvs ── */
+WASMKIT_IMPORT("esp_nvs", "open")         int32_t esp_nvs_open(const char *ns_ptr, int32_t ns_len, int32_t read_only);
+WASMKIT_IMPORT("esp_nvs", "get_i32")      int32_t esp_nvs_get_i32(int32_t handle, const char *kptr, int32_t klen, int32_t *out_ptr);
+WASMKIT_IMPORT("esp_nvs", "set_i32")      int32_t esp_nvs_set_i32(int32_t handle, const char *kptr, int32_t klen, int32_t val);
+WASMKIT_IMPORT("esp_nvs", "get_blob")     int32_t esp_nvs_get_blob(int32_t handle, const char *kptr, int32_t klen, void *out_ptr, int32_t cap);
+WASMKIT_IMPORT("esp_nvs", "set_blob")     int32_t esp_nvs_set_blob(int32_t handle, const char *kptr, int32_t klen, const void *ptr, int32_t len);
+WASMKIT_IMPORT("esp_nvs", "erase_key")    int32_t esp_nvs_erase_key(int32_t handle, const char *kptr, int32_t klen);
+WASMKIT_IMPORT("esp_nvs", "commit")       int32_t esp_nvs_commit(int32_t handle);
+WASMKIT_IMPORT("esp_nvs", "close")        int32_t esp_nvs_close(int32_t handle);
 
 #endif /* WASMKIT_GUEST_H */

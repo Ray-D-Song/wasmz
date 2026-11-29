@@ -42,14 +42,25 @@ static inline int wasmkit_write_u32(void *vm_ctx, uint32_t addr, uint32_t val)
     return wasmz_context_write_memory(vm_ctx, addr, (const uint8_t *)&val, sizeof(val));
 }
 
+static inline int wasmkit_write_i32(void *vm_ctx, uint32_t addr, int32_t val)
+{
+    return wasmz_context_write_memory(vm_ctx, addr, (const uint8_t *)&val, sizeof(val));
+}
+
 static inline int wasmkit_write_u64(void *vm_ctx, uint32_t addr, uint64_t val)
 {
     return wasmz_context_write_memory(vm_ctx, addr, (const uint8_t *)&val, sizeof(val));
 }
 
+bool wasmkit_is_qemu(void);
+
 void wasmkit_gpio_cleanup(wasmkit_ctx_t *ctx);
 void wasmkit_pwm_cleanup(wasmkit_ctx_t *ctx);
 void wasmkit_adc_cleanup(wasmkit_ctx_t *ctx);
 void wasmkit_rgb_cleanup(wasmkit_ctx_t *ctx);
+void wasmkit_i2c_cleanup(wasmkit_ctx_t *ctx);
+void wasmkit_spi_cleanup(wasmkit_ctx_t *ctx);
+void wasmkit_uart_cleanup(wasmkit_ctx_t *ctx);
+void wasmkit_nvs_cleanup(wasmkit_ctx_t *ctx);
 
 #endif /* WASMKIT_PRIV_H */

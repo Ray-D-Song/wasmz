@@ -470,6 +470,20 @@ static void test_wasmkit_hw_demo(void)
         if (!check_ok(wasmz_instance_call(inst, "run_hw_demo", NULL, 0, &res, 1), "run_hw_demo")) {
             CHECK(res.of.i32 == 0, "run_hw_demo() returned %" PRId32, res.of.i32);
         }
+
+        /* 1.54" ST7789 wiring: SCL=12, SDA=11, CS=10, DC=16, RES=17, BL=3V3(-1) */
+        wasmz_val_t disp_args[6] = {
+            wasmz_val_i32(12),
+            wasmz_val_i32(11),
+            wasmz_val_i32(10),
+            wasmz_val_i32(16),
+            wasmz_val_i32(17),
+            wasmz_val_i32(-1),
+        };
+        wasmz_val_t disp_res = wasmz_val_i32(-1);
+        if (!check_ok(wasmz_instance_call(inst, "draw_st7789_demo", disp_args, 6, &disp_res, 1), "draw_st7789_demo")) {
+            CHECK(disp_res.of.i32 == 0, "draw_st7789_demo() returned %" PRId32, disp_res.of.i32);
+        }
     }
 
     wasmkit_ctx_cleanup(&wk);
@@ -507,9 +521,17 @@ static void test_wasmkit_trap_cleanup(void)
         }
         CHECK(wk.pwm[0].in_use, "pwm handle should be active before cleanup");
         CHECK(wk.rgb[0].in_use, "rgb handle should be active before cleanup");
+        CHECK(wk.nvs[0].in_use, "nvs handle should be active before cleanup");
+        CHECK(wk.i2c_buses[0].in_use, "i2c bus should be active before cleanup");
+        CHECK(wk.spi_buses[0].in_use, "spi bus should be active before cleanup");
+        CHECK(wk.uarts[0].in_use, "uart handle should be active before cleanup");
         wasmkit_ctx_cleanup(&wk);
         CHECK(!wk.pwm[0].in_use, "pwm handle reclaimed by cleanup");
         CHECK(!wk.rgb[0].in_use, "rgb handle reclaimed by cleanup");
+        CHECK(!wk.nvs[0].in_use, "nvs handle reclaimed by cleanup");
+        CHECK(!wk.i2c_buses[0].in_use, "i2c bus reclaimed by cleanup");
+        CHECK(!wk.spi_buses[0].in_use, "spi bus reclaimed by cleanup");
+        CHECK(!wk.uarts[0].in_use, "uart handle reclaimed by cleanup");
     }
 
     wasmz_instance_delete(inst);

@@ -4,13 +4,17 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "esp_adc/adc_cali.h"
-#include "esp_adc/adc_oneshot.h"
+#include "driver/i2c_master.h"
 #include "driver/ledc.h"
 #include "driver/rmt_encoder.h"
 #include "driver/rmt_types.h"
+#include "driver/spi_master.h"
+#include "driver/uart.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_oneshot.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "nvs.h"
 #include "wasmz.h"
 
 #ifdef __cplusplus
@@ -27,13 +31,20 @@ extern "C" {
 #define WASMKIT_ERR_IO          (-5)
 #define WASMKIT_ERR_MEM_OOB     (-6)
 #define WASMKIT_ERR_UNSUPPORTED (-7)
+#define WASMKIT_ERR_NOT_FOUND   (-8)
 
 /* ── Resource limits per wasmkit context ───────────────────────────────── */
 
-#define WASMKIT_MAX_PWM_HANDLES 4
-#define WASMKIT_MAX_ADC_HANDLES 4
-#define WASMKIT_MAX_RGB_HANDLES 2
-#define WASMKIT_MAX_RGB_LEDS    64
+#define WASMKIT_MAX_PWM_HANDLES  4
+#define WASMKIT_MAX_ADC_HANDLES  4
+#define WASMKIT_MAX_RGB_HANDLES  2
+#define WASMKIT_MAX_RGB_LEDS     64
+#define WASMKIT_MAX_I2C_BUSES    2
+#define WASMKIT_MAX_I2C_DEVS     8
+#define WASMKIT_MAX_SPI_BUSES    2
+#define WASMKIT_MAX_SPI_DEVS     6
+#define WASMKIT_MAX_UART_HANDLES 2
+#define WASMKIT_MAX_NVS_HANDLES  4
 
 /* ── Sandbox capability & pin policy ───────────────────────────────────── */
 
@@ -44,6 +55,10 @@ typedef struct {
     bool allow_pwm;
     bool allow_adc;
     bool allow_rgb;
+    bool allow_i2c;
+    bool allow_spi;
+    bool allow_uart;
+    bool allow_nvs;
 } wasmkit_policy_t;
 
 /**
@@ -82,6 +97,45 @@ typedef struct {
 } wasmkit_rgb_slot_t;
 
 typedef struct {
+    bool in_use;
+    i2c_port_num_t port;
+    i2c_master_bus_handle_t handle;
+    int dev_refs;
+} wasmkit_i2c_bus_t;
+
+typedef struct {
+    bool in_use;
+    int bus_idx;
+    i2c_master_dev_handle_t handle;
+} wasmkit_i2c_dev_t;
+
+typedef struct {
+    bool in_use;
+    spi_host_device_t host;
+    int max_xfer_sz;
+    int dev_refs;
+    uint8_t *dma_tx_buf;
+    uint8_t *dma_rx_buf;
+} wasmkit_spi_bus_t;
+
+typedef struct {
+    bool in_use;
+    int bus_idx;
+    int cs_pin;
+    spi_device_handle_t handle;
+} wasmkit_spi_dev_t;
+
+typedef struct {
+    bool in_use;
+    uart_port_t port;
+} wasmkit_uart_slot_t;
+
+typedef struct {
+    bool in_use;
+    nvs_handle_t handle;
+} wasmkit_nvs_slot_t;
+
+typedef struct {
     wasmkit_policy_t policy;
 
     /* WASI proc_exit tracking */
@@ -93,19 +147,27 @@ typedef struct {
     uint64_t gpio_irq_mask;
     QueueHandle_t gpio_evt_queue;
 
-    /* Peripheral handle tables */
+    /* Phase 1 peripheral tables */
     wasmkit_pwm_slot_t pwm[WASMKIT_MAX_PWM_HANDLES];
     wasmkit_adc_slot_t adc[WASMKIT_MAX_ADC_HANDLES];
     adc_oneshot_unit_handle_t adc_units[2];
     int adc_unit_refs[2];
     wasmkit_rgb_slot_t rgb[WASMKIT_MAX_RGB_HANDLES];
+
+    /* Phase 2 bus & storage tables */
+    wasmkit_i2c_bus_t i2c_buses[WASMKIT_MAX_I2C_BUSES];
+    wasmkit_i2c_dev_t i2c_devs[WASMKIT_MAX_I2C_DEVS];
+    wasmkit_spi_bus_t spi_buses[WASMKIT_MAX_SPI_BUSES];
+    wasmkit_spi_dev_t spi_devs[WASMKIT_MAX_SPI_DEVS];
+    wasmkit_uart_slot_t uarts[WASMKIT_MAX_UART_HANDLES];
+    wasmkit_nvs_slot_t nvs[WASMKIT_MAX_NVS_HANDLES];
 } wasmkit_ctx_t;
 
 void wasmkit_ctx_init(wasmkit_ctx_t *ctx, const wasmkit_policy_t *policy);
 
 /**
- * Release all open PWM/ADC/RGB handles, detach GPIO IRQs, and reset pins
- * touched by the Wasm guest. Safe to call multiple times and after traps.
+ * Release all open peripheral/bus/storage handles, detach GPIO IRQs, and reset
+ * pins touched by the Wasm guest. Safe to call multiple times and after traps.
  */
 void wasmkit_ctx_cleanup(wasmkit_ctx_t *ctx);
 
@@ -120,6 +182,10 @@ wasmz_error_t *wasmkit_register_gpio(wasmz_linker_t *linker, wasmkit_ctx_t *ctx)
 wasmz_error_t *wasmkit_register_pwm(wasmz_linker_t *linker, wasmkit_ctx_t *ctx);
 wasmz_error_t *wasmkit_register_adc(wasmz_linker_t *linker, wasmkit_ctx_t *ctx);
 wasmz_error_t *wasmkit_register_rgb(wasmz_linker_t *linker, wasmkit_ctx_t *ctx);
+wasmz_error_t *wasmkit_register_i2c(wasmz_linker_t *linker, wasmkit_ctx_t *ctx);
+wasmz_error_t *wasmkit_register_spi(wasmz_linker_t *linker, wasmkit_ctx_t *ctx);
+wasmz_error_t *wasmkit_register_uart(wasmz_linker_t *linker, wasmkit_ctx_t *ctx);
+wasmz_error_t *wasmkit_register_nvs(wasmz_linker_t *linker, wasmkit_ctx_t *ctx);
 
 #ifdef __cplusplus
 }
