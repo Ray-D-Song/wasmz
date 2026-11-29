@@ -46,3 +46,9 @@ bench/results/hyperfine/
 report-*.md
 
 wasmz.sln
+
+# ESP32-S3 ESP-IDF build artifacts
+ports/esp32s3/build/
+ports/esp32s3/sdkconfig
+ports/esp32s3/sdkconfig.old
+ports/esp32s3/dependencies.lock

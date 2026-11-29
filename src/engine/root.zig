@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const zigrc = @import("zigrc");
 
 const Allocator = std.mem.Allocator;
@@ -11,7 +12,11 @@ pub const EngineId = struct {
     id: u32,
 
     pub fn init() EngineId {
-        const next_idx = @atomicRmw(u32, &current_engine_id, .Add, 1, .acq_rel);
+        const next_idx = if (comptime builtin.single_threaded) blk: {
+            const cur = current_engine_id;
+            current_engine_id +%= 1;
+            break :blk cur;
+        } else @atomicRmw(u32, &current_engine_id, .Add, 1, .acq_rel);
         return .{ .id = next_idx };
     }
 

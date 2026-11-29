@@ -12,6 +12,21 @@ fn applyLinuxFullLto(compile: *std.Build.Step.Compile, resolved: std.Build.Resol
     compile.lto = .full;
 }
 
+fn resolveZigHeader(b: *std.Build) std.Build.LazyPath {
+    const exe_dir = std.fs.path.dirname(b.graph.zig_exe).?;
+    const direct = b.pathJoin(&.{ exe_dir, "lib", "zig.h" });
+    if (std.Io.Dir.cwd().access(b.graph.io, direct, .{})) |_| {
+        return .{ .cwd_relative = direct };
+    } else |_| {}
+    if (std.fs.path.dirname(exe_dir)) |parent_dir| {
+        const parent = b.pathJoin(&.{ parent_dir, "lib", "zig.h" });
+        if (std.Io.Dir.cwd().access(b.graph.io, parent, .{})) |_| {
+            return .{ .cwd_relative = parent };
+        } else |_| {}
+    }
+    @panic("unable to locate zig.h next to zig executable");
+}
+
 // Although this function looks imperative, it does not perform the build
 // directly and instead it mutates the build graph (`b`) that will be then
 // executed by an external runner. The functions in `std.Build` implement a DSL
@@ -502,6 +517,102 @@ pub fn build(b: *std.Build) void {
     const install_wasm = b.addInstallArtifact(wasm_wasm_exe, .{ .dest_dir = .{ .override = .{ .custom = "wasm" } } });
     const wasm_step = b.step("wasm", "Build wasmz as a wasm32-freestanding browser module");
     wasm_step.dependOn(&install_wasm.step);
+
+    // ── wasmz for ESP32-S3 (Xtensa LX7 via Zig C backend + ESP-IDF) ─────────
+    //
+    // Build with: zig build esp32s3
+    // Output:     zig-out/esp32s3/src/wasmz.c
+    //             zig-out/esp32s3/include/wasmz.h
+    //             zig-out/esp32s3/include/zig.h
+    //
+    // Upstream LLVM lacks an Xtensa backend, so Zig emits freestanding C
+    // (`-ofmt=c`) which the ESP-IDF toolchain (`xtensa-esp32s3-elf-gcc`) then
+    // compiles and links into the ESP32-S3 firmware.
+    const esp32s3_target = b.resolveTargetQuery(.{
+        .cpu_arch = .xtensa,
+        .os_tag = .freestanding,
+        .abi = .none,
+        .cpu_model = .{ .explicit = &std.Target.xtensa.cpu.esp32 },
+        .ofmt = .c,
+    });
+    const esp32s3_optimize: std.lang.Optimize = .small;
+
+    const esp32s3_build_options = b.addOptions();
+    esp32s3_build_options.addOption(bool, "profiling", false);
+
+    const esp32s3_zigrc_mod = b.createModule(.{
+        .root_source_file = b.path("src/libs/zigrc/root.zig"),
+        .target = esp32s3_target,
+    });
+    const esp32s3_payload_mod = b.createModule(.{
+        .root_source_file = b.path("src/parser/payload.zig"),
+        .target = esp32s3_target,
+        .optimize = esp32s3_optimize,
+    });
+    const esp32s3_parser_mod = b.createModule(.{
+        .root_source_file = b.path("src/parser/root.zig"),
+        .target = esp32s3_target,
+        .optimize = esp32s3_optimize,
+        .imports = &.{
+            .{ .name = "payload", .module = esp32s3_payload_mod },
+        },
+    });
+    const esp32s3_core_mod = b.createModule(.{
+        .root_source_file = b.path("src/core/root.zig"),
+        .target = esp32s3_target,
+        .optimize = esp32s3_optimize,
+        .imports = &.{
+            .{ .name = "payload", .module = esp32s3_payload_mod },
+        },
+    });
+    const esp32s3_wasmz_mod = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = esp32s3_target,
+        .optimize = esp32s3_optimize,
+        .single_threaded = true,
+        .imports = &.{
+            .{ .name = "zigrc", .module = esp32s3_zigrc_mod },
+            .{ .name = "parser", .module = esp32s3_parser_mod },
+            .{ .name = "payload", .module = esp32s3_payload_mod },
+            .{ .name = "core", .module = esp32s3_core_mod },
+            .{ .name = "build_options", .module = esp32s3_build_options.createModule() },
+        },
+    });
+    const esp32s3_capi_obj = b.addObject(.{
+        .name = "wasmz",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/capi.zig"),
+            .target = esp32s3_target,
+            .optimize = esp32s3_optimize,
+            .single_threaded = true,
+            .strip = true,
+            .unwind_tables = .none,
+            .link_libc = false,
+            .imports = &.{
+                .{ .name = "wasmz", .module = esp32s3_wasmz_mod },
+            },
+        }),
+    });
+
+    const install_esp32s3_c = b.addInstallFileWithDir(
+        esp32s3_capi_obj.getEmittedBin(),
+        .{ .custom = "esp32s3/src" },
+        "wasmz.c",
+    );
+    const install_esp32s3_h = b.addInstallFileWithDir(
+        b.path("include/wasmz.h"),
+        .{ .custom = "esp32s3/include" },
+        "wasmz.h",
+    );
+    const install_esp32s3_zig_h = b.addInstallFileWithDir(
+        resolveZigHeader(b),
+        .{ .custom = "esp32s3/include" },
+        "zig.h",
+    );
+    const esp32s3_step = b.step("esp32s3", "Emit freestanding C source (wasmz.c) for ESP32-S3 / ESP-IDF");
+    esp32s3_step.dependOn(&install_esp32s3_c.step);
+    esp32s3_step.dependOn(&install_esp32s3_h.step);
+    esp32s3_step.dependOn(&install_esp32s3_zig_h.step);
 
     // ── SQLite WASM fixture ───────────────────────────────────────────────────
     //
