@@ -44,8 +44,14 @@ WASMKIT_IMPORT("esp_sys", "sleep_ms")     int32_t esp_sys_sleep_ms(int32_t ms);
 WASMKIT_IMPORT("esp_sys", "uptime_us")    int64_t esp_sys_uptime_us(void);
 WASMKIT_IMPORT("esp_sys", "random_u32")   int32_t esp_sys_random_u32(void);
 WASMKIT_IMPORT("esp_sys", "random_bytes") int32_t esp_sys_random_bytes(void *ptr, int32_t len);
-WASMKIT_IMPORT("esp_sys", "heap_free")    int32_t esp_sys_heap_free(void);
-WASMKIT_IMPORT("esp_sys", "psram_free")   int32_t esp_sys_psram_free(void);
+WASMKIT_IMPORT("esp_sys", "heap_free")      int32_t esp_sys_heap_free(void);
+WASMKIT_IMPORT("esp_sys", "heap_total")     int32_t esp_sys_heap_total(void);
+WASMKIT_IMPORT("esp_sys", "heap_min_free")  int32_t esp_sys_heap_min_free(void);
+WASMKIT_IMPORT("esp_sys", "psram_free")     int32_t esp_sys_psram_free(void);
+WASMKIT_IMPORT("esp_sys", "psram_total")    int32_t esp_sys_psram_total(void);
+WASMKIT_IMPORT("esp_sys", "psram_min_free") int32_t esp_sys_psram_min_free(void);
+WASMKIT_IMPORT("esp_sys", "task_count")     int32_t esp_sys_task_count(void);
+WASMKIT_IMPORT("esp_sys", "cpu_temp_mc")    int32_t esp_sys_cpu_temp_mc(void);
 WASMKIT_IMPORT("esp_sys", "log")          int32_t esp_sys_log(int32_t level, const char *ptr, int32_t len);
 
 /* esp_gpio */

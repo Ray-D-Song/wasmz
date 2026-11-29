@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "nvs.h"
+#include "wasmkit_lvgl.h"
 #include "wasmz.h"
 
 #ifdef __cplusplus
@@ -59,6 +60,7 @@ typedef struct {
     bool allow_spi;
     bool allow_uart;
     bool allow_nvs;
+    bool allow_lvgl;
 } wasmkit_policy_t;
 
 /**
@@ -161,9 +163,13 @@ typedef struct {
     wasmkit_spi_dev_t spi_devs[WASMKIT_MAX_SPI_DEVS];
     wasmkit_uart_slot_t uarts[WASMKIT_MAX_UART_HANDLES];
     wasmkit_nvs_slot_t nvs[WASMKIT_MAX_NVS_HANDLES];
+
+    /* LVGL UI runtime context */
+    wasmkit_lvgl_ctx_t lvgl;
 } wasmkit_ctx_t;
 
 void wasmkit_ctx_init(wasmkit_ctx_t *ctx, const wasmkit_policy_t *policy);
+void wasmkit_ctx_attach_lvgl(wasmkit_ctx_t *ctx, lv_display_t *disp);
 
 /**
  * Release all open peripheral/bus/storage handles, detach GPIO IRQs, and reset

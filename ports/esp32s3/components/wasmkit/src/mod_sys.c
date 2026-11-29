@@ -1,4 +1,5 @@
 #include <string.h>
+#include "driver/temperature_sensor.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -85,26 +86,66 @@ static int host_random_bytes(void *host_data, void *vm_ctx, const wasmz_val_t *p
     WASMKIT_RET_I32(len_i);
 }
 
-static int host_heap_free(void *host_data, void *vm_ctx, const wasmz_val_t *params,
-                          size_t param_count, wasmz_val_t *results, size_t result_count)
+static int ret_heap_stat(size_t (*fn)(uint32_t), uint32_t caps, wasmz_val_t *results, size_t result_count)
 {
-    (void)host_data;
-    (void)vm_ctx;
-    (void)params;
-    (void)param_count;
-    (void)result_count;
-    WASMKIT_RET_I32((int32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    if (result_count != 1) {
+        return -1;
+    }
+    WASMKIT_RET_I32((int32_t)fn(caps));
 }
 
-static int host_psram_free(void *host_data, void *vm_ctx, const wasmz_val_t *params,
-                           size_t param_count, wasmz_val_t *results, size_t result_count)
+static int host_heap_free(void *hd, void *vm, const wasmz_val_t *p, size_t pc, wasmz_val_t *r, size_t rc)
+{ (void)hd; (void)vm; (void)p; (void)pc; return ret_heap_stat(heap_caps_get_free_size, MALLOC_CAP_INTERNAL, r, rc); }
+
+static int host_heap_total(void *hd, void *vm, const wasmz_val_t *p, size_t pc, wasmz_val_t *r, size_t rc)
+{ (void)hd; (void)vm; (void)p; (void)pc; return ret_heap_stat(heap_caps_get_total_size, MALLOC_CAP_INTERNAL, r, rc); }
+
+static int host_heap_min_free(void *hd, void *vm, const wasmz_val_t *p, size_t pc, wasmz_val_t *r, size_t rc)
+{ (void)hd; (void)vm; (void)p; (void)pc; return ret_heap_stat(heap_caps_get_minimum_free_size, MALLOC_CAP_INTERNAL, r, rc); }
+
+static int host_psram_free(void *hd, void *vm, const wasmz_val_t *p, size_t pc, wasmz_val_t *r, size_t rc)
+{ (void)hd; (void)vm; (void)p; (void)pc; return ret_heap_stat(heap_caps_get_free_size, MALLOC_CAP_SPIRAM, r, rc); }
+
+static int host_psram_total(void *hd, void *vm, const wasmz_val_t *p, size_t pc, wasmz_val_t *r, size_t rc)
+{ (void)hd; (void)vm; (void)p; (void)pc; return ret_heap_stat(heap_caps_get_total_size, MALLOC_CAP_SPIRAM, r, rc); }
+
+static int host_psram_min_free(void *hd, void *vm, const wasmz_val_t *p, size_t pc, wasmz_val_t *r, size_t rc)
+{ (void)hd; (void)vm; (void)p; (void)pc; return ret_heap_stat(heap_caps_get_minimum_free_size, MALLOC_CAP_SPIRAM, r, rc); }
+
+static int host_task_count(void *hd, void *vm, const wasmz_val_t *p, size_t pc, wasmz_val_t *results, size_t rc)
 {
-    (void)host_data;
-    (void)vm_ctx;
-    (void)params;
-    (void)param_count;
-    (void)result_count;
-    WASMKIT_RET_I32((int32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    (void)hd; (void)vm; (void)p; (void)pc;
+    if (rc != 1) return -1;
+    WASMKIT_RET_I32((int32_t)uxTaskGetNumberOfTasks());
+}
+
+static temperature_sensor_handle_t s_tsens = NULL;
+static bool s_tsens_failed = false;
+
+static int host_cpu_temp_mc(void *hd, void *vm, const wasmz_val_t *p, size_t pc, wasmz_val_t *results, size_t rc)
+{
+    (void)hd; (void)vm; (void)p; (void)pc;
+    if (rc != 1) return -1;
+    if (wasmkit_is_qemu() || s_tsens_failed) {
+        WASMKIT_RET_I32(WASMKIT_ERR_UNSUPPORTED);
+    }
+    if (!s_tsens) {
+        temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
+        if (temperature_sensor_install(&cfg, &s_tsens) != ESP_OK ||
+            temperature_sensor_enable(s_tsens) != ESP_OK) {
+            if (s_tsens) {
+                temperature_sensor_uninstall(s_tsens);
+                s_tsens = NULL;
+            }
+            s_tsens_failed = true;
+            WASMKIT_RET_I32(WASMKIT_ERR_UNSUPPORTED);
+        }
+    }
+    float c = 0.0f;
+    if (temperature_sensor_get_celsius(s_tsens, &c) != ESP_OK) {
+        WASMKIT_RET_I32(WASMKIT_ERR_IO);
+    }
+    WASMKIT_RET_I32((int32_t)(c * 1000.0f));
 }
 
 static int host_log(void *host_data, void *vm_ctx, const wasmz_val_t *params,
@@ -164,9 +205,27 @@ wasmz_error_t *wasmkit_register_sys(wasmz_linker_t *linker, wasmkit_ctx_t *ctx)
     if ((err = wasmz_linker_define_func(linker, MOD, "heap_free",
                                         NULL, 0, one_i32, 1,
                                         host_heap_free, ctx)) != NULL) return err;
+    if ((err = wasmz_linker_define_func(linker, MOD, "heap_total",
+                                        NULL, 0, one_i32, 1,
+                                        host_heap_total, ctx)) != NULL) return err;
+    if ((err = wasmz_linker_define_func(linker, MOD, "heap_min_free",
+                                        NULL, 0, one_i32, 1,
+                                        host_heap_min_free, ctx)) != NULL) return err;
     if ((err = wasmz_linker_define_func(linker, MOD, "psram_free",
                                         NULL, 0, one_i32, 1,
                                         host_psram_free, ctx)) != NULL) return err;
+    if ((err = wasmz_linker_define_func(linker, MOD, "psram_total",
+                                        NULL, 0, one_i32, 1,
+                                        host_psram_total, ctx)) != NULL) return err;
+    if ((err = wasmz_linker_define_func(linker, MOD, "psram_min_free",
+                                        NULL, 0, one_i32, 1,
+                                        host_psram_min_free, ctx)) != NULL) return err;
+    if ((err = wasmz_linker_define_func(linker, MOD, "task_count",
+                                        NULL, 0, one_i32, 1,
+                                        host_task_count, ctx)) != NULL) return err;
+    if ((err = wasmz_linker_define_func(linker, MOD, "cpu_temp_mc",
+                                        NULL, 0, one_i32, 1,
+                                        host_cpu_temp_mc, ctx)) != NULL) return err;
     if ((err = wasmz_linker_define_func(linker, MOD, "log",
                                         three_i32, 3, one_i32, 1,
                                         host_log, ctx)) != NULL) return err;

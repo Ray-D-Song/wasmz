@@ -17,9 +17,11 @@ if [[ ! -x "$QEMU_BIN" ]]; then
     exit 1
 fi
 
-echo "[1/4] Emitting freestanding C source + hw_demo.wasm via Zig 0.17.1..."
+echo "[1/4] Emitting freestanding C source + Zig/Rust guest wasm..."
 cd "$ROOT"
 mise exec -- zig build esp32s3
+(cd "$ROOT/ports/esp32s3/examples/sysmon_rust" && cargo build --release >/dev/null)
+cp "$ROOT/ports/esp32s3/examples/sysmon_rust/target/wasm32-wasip1/release/sysmon_rust.wasm" "$ROOT/zig-out/esp32s3/sysmon_rust.wasm"
 
 echo "[2/4] Building ESP32-S3 firmware with ESP-IDF..."
 # shellcheck disable=SC1091

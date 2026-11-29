@@ -93,7 +93,13 @@ pub const sys = struct {
     pub extern "esp_sys" fn random_u32() i32;
     pub extern "esp_sys" fn random_bytes(ptr: [*]u8, len: i32) i32;
     pub extern "esp_sys" fn heap_free() i32;
+    pub extern "esp_sys" fn heap_total() i32;
+    pub extern "esp_sys" fn heap_min_free() i32;
     pub extern "esp_sys" fn psram_free() i32;
+    pub extern "esp_sys" fn psram_total() i32;
+    pub extern "esp_sys" fn psram_min_free() i32;
+    pub extern "esp_sys" fn task_count() i32;
+    pub extern "esp_sys" fn cpu_temp_mc() i32;
     pub extern "esp_sys" fn log(level: i32, ptr: [*]const u8, len: i32) i32;
 
     pub fn sleepMs(ms: i32) void {
@@ -457,3 +463,4 @@ pub const nvs = struct {
 };
 
 pub const st7789 = @import("st7789.zig");
+pub const lvgl = @import("lvgl.zig");

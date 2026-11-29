@@ -11,10 +11,14 @@ idf_component_register(
         "src/mod_spi.c"
         "src/mod_uart.c"
         "src/mod_nvs.c"
+        "src/mod_lvgl.c"
+        "src/lvgl_port_esp32s3.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "src"
     REQUIRES
         wasmz
+        lvgl
+        esp_lcd
         esp_timer
         esp_driver_gpio
         esp_driver_ledc
@@ -22,6 +26,7 @@ idf_component_register(
         esp_driver_i2c
         esp_driver_spi
         esp_driver_uart
+        esp_driver_tsens
         esp_adc
         esp_hw_support
         nvs_flash

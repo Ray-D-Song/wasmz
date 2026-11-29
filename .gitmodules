@@ -7,3 +7,6 @@
 [submodule "bench/projects/wamr"]
 	path = bench/projects/wamr
 	url = https://github.com/bytecodealliance/wasm-micro-runtime.git
+[submodule "vendor/lvgl"]
+	path = vendor/lvgl
+	url = https://github.com/lvgl/lvgl.git

@@ -620,26 +620,32 @@ pub fn build(b: *std.Build) void {
         .target = wasm_target,
         .optimize = .small,
     });
-    const esp32s3_hw_demo_wasm = b.addExecutable(.{
-        .name = "hw_demo",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("ports/esp32s3/examples/hw_demo_zig/main.zig"),
-            .target = wasm_target,
-            .optimize = .small,
-            .single_threaded = true,
-            .strip = true,
-            .imports = &.{
-                .{ .name = "wasmkit", .module = esp32s3_guest_sdk_mod },
-            },
-        }),
-    });
-    esp32s3_hw_demo_wasm.rdynamic = true;
-    esp32s3_hw_demo_wasm.entry = .disabled;
+    const guest_examples = [_]struct { name: []const u8, src: []const u8 }{
+        .{ .name = "hw_demo", .src = "ports/esp32s3/examples/hw_demo_zig/main.zig" },
+        .{ .name = "lvgl_demo", .src = "ports/esp32s3/examples/lvgl_demo_zig/main.zig" },
+    };
+    for (guest_examples) |ex| {
+        const guest_exe = b.addExecutable(.{
+            .name = ex.name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(ex.src),
+                .target = wasm_target,
+                .optimize = .small,
+                .single_threaded = true,
+                .strip = true,
+                .imports = &.{
+                    .{ .name = "wasmkit", .module = esp32s3_guest_sdk_mod },
+                },
+            }),
+        });
+        guest_exe.rdynamic = true;
+        guest_exe.entry = .disabled;
 
-    const install_hw_demo = b.addInstallArtifact(esp32s3_hw_demo_wasm, .{
-        .dest_dir = .{ .override = .{ .custom = "esp32s3" } },
-    });
-    esp32s3_step.dependOn(&install_hw_demo.step);
+        const install_guest = b.addInstallArtifact(guest_exe, .{
+            .dest_dir = .{ .override = .{ .custom = "esp32s3" } },
+        });
+        esp32s3_step.dependOn(&install_guest.step);
+    }
 
     // ── SQLite WASM fixture ───────────────────────────────────────────────────
     //

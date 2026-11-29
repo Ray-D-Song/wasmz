@@ -167,7 +167,7 @@ export fn run_hw_demo() i32 {
         wk.wasi.printf("      [wasm-guest] I2C probe 0x3C={s}\n", .{if (found_3c) "ACK" else "NACK"});
     }
 
-    // 9. UART1 open + console UART0 denial check
+    // 9. UART1 open + console UART0 denial check (avoid ST7789 RES=17)
     {
         if (wk.uart.Port.init(0, 43, 44, 115200)) |bad| {
             bad.deinit();
@@ -176,7 +176,7 @@ export fn run_hw_demo() i32 {
             if (err != error.Denied) return -902;
         }
 
-        const port = wk.uart.Port.init(1, 17, 18, 115200) catch return -903;
+        const port = wk.uart.Port.init(1, 18, 7, 115200) catch return -903;
         defer port.deinit();
         const sent = port.writeBytes("wasmkit-uart1\n") catch return -904;
         var rx: [8]u8 = undefined;
@@ -184,26 +184,26 @@ export fn run_hw_demo() i32 {
         wk.wasi.printf("      [wasm-guest] UART1 tx={d} rx={d}\n", .{ sent, recvd });
     }
 
-    // 10. SPI2 bus + device + 16-byte DMA/polling TX test
+    // 10. SPI3 bus + device + 16-byte DMA/polling TX test (keep SPI2 dedicated to ST7789 LVGL)
     {
-        if (wk.spi.Bus.init(2, 26, 11, -1, 4096)) |bad| {
+        if (wk.spi.Bus.init(3, 26, 6, -1, 4096)) |bad| {
             bad.deinit();
             return -1001;
         } else |err| {
             if (err != error.Denied) return -1002;
         }
 
-        const bus = wk.spi.Bus.init(2, 12, 11, -1, 4096) catch return -1003;
+        const bus = wk.spi.Bus.init(3, 5, 6, -1, 4096) catch return -1003;
         defer bus.deinit();
-        const dev = bus.addDevice(10, 1_000_000, 0) catch return -1004;
+        const dev = bus.addDevice(15, 1_000_000, 0) catch return -1004;
         defer dev.deinit();
         const payload = [_]u8{ 0xAA, 0x55, 0x01, 0x02, 0x03, 0x04, 0xDE, 0xAD, 0xBE, 0xEF, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 };
         if (dev.tx(&payload)) |_| {
-            wk.wasi.print("      [wasm-guest] SPI2 tx 16B ok\n");
+            wk.wasi.print("      [wasm-guest] SPI3 tx 16B ok\n");
         } else |err| switch (err) {
             error.Unsupported => {
                 if (!in_qemu) return -1006;
-                wk.wasi.print("      [wasm-guest] SPI2 tx skipped (unemulated in QEMU)\n");
+                wk.wasi.print("      [wasm-guest] SPI3 tx skipped (unemulated in QEMU)\n");
             },
             else => return -1005,
         }
@@ -308,7 +308,7 @@ export fn leak_and_trap() void {
     _ = wk.rgb.open(RGB_PIN, 1);
     _ = wk.nvs.Store.init("wasmz_test", true) catch unreachable;
     _ = wk.i2c.Bus.init(0, 8, 9, 7) catch unreachable;
-    _ = wk.spi.Bus.init(2, 12, 11, -1, 4096) catch unreachable;
-    _ = wk.uart.Port.init(1, 17, 18, 115200) catch unreachable;
+    _ = wk.spi.Bus.init(3, 5, 6, -1, 4096) catch unreachable;
+    _ = wk.uart.Port.init(1, 18, 7, 115200) catch unreachable;
     @trap();
 }

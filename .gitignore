@@ -52,3 +52,6 @@ ports/esp32s3/build/
 ports/esp32s3/sdkconfig
 ports/esp32s3/sdkconfig.old
 ports/esp32s3/dependencies.lock
+ports/lvgl_sim/build/
+ports/esp32s3/examples/sysmon_rust/target/
+ports/esp32s3/examples/sysmon_rust/Cargo.lock

@@ -1,0 +1,8 @@
+[package]
+name = "wasmkit"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-std Rust Guest SDK for wasmz ESP32-S3 hardware and LVGL runtime bindings"
+
+[dependencies]

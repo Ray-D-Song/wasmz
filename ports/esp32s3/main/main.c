@@ -17,6 +17,10 @@
 
 extern const uint8_t _binary_hw_demo_wasm_start[] asm("_binary_hw_demo_wasm_start");
 extern const uint8_t _binary_hw_demo_wasm_end[] asm("_binary_hw_demo_wasm_end");
+extern const uint8_t _binary_lvgl_demo_wasm_start[] asm("_binary_lvgl_demo_wasm_start");
+extern const uint8_t _binary_lvgl_demo_wasm_end[] asm("_binary_lvgl_demo_wasm_end");
+extern const uint8_t _binary_sysmon_rust_wasm_start[] asm("_binary_sysmon_rust_wasm_start");
+extern const uint8_t _binary_sysmon_rust_wasm_end[] asm("_binary_sysmon_rust_wasm_end");
 
 static int failures = 0;
 
@@ -470,20 +474,6 @@ static void test_wasmkit_hw_demo(void)
         if (!check_ok(wasmz_instance_call(inst, "run_hw_demo", NULL, 0, &res, 1), "run_hw_demo")) {
             CHECK(res.of.i32 == 0, "run_hw_demo() returned %" PRId32, res.of.i32);
         }
-
-        /* 1.54" ST7789 wiring: SCL=12, SDA=11, CS=10, DC=16, RES=17, BL=3V3(-1) */
-        wasmz_val_t disp_args[6] = {
-            wasmz_val_i32(12),
-            wasmz_val_i32(11),
-            wasmz_val_i32(10),
-            wasmz_val_i32(16),
-            wasmz_val_i32(17),
-            wasmz_val_i32(-1),
-        };
-        wasmz_val_t disp_res = wasmz_val_i32(-1);
-        if (!check_ok(wasmz_instance_call(inst, "draw_st7789_demo", disp_args, 6, &disp_res, 1), "draw_st7789_demo")) {
-            CHECK(disp_res.of.i32 == 0, "draw_st7789_demo() returned %" PRId32, disp_res.of.i32);
-        }
     }
 
     wasmkit_ctx_cleanup(&wk);
@@ -541,6 +531,48 @@ static void test_wasmkit_trap_cleanup(void)
     wasmz_engine_delete(engine);
 }
 
+static void test_wasmkit_lvgl_trap_cleanup(lv_display_t *disp)
+{
+    const uint8_t *wasm_bytes = _binary_lvgl_demo_wasm_start;
+    size_t wasm_len = (size_t)(_binary_lvgl_demo_wasm_end - _binary_lvgl_demo_wasm_start);
+    printf("[8/9] Running LVGL trap + automatic resource reclaim...\n");
+
+    wasmz_engine_t *engine = wasmz_engine_new();
+    wasmz_store_t *store = wasmz_store_new(engine);
+    wasmz_linker_t *linker = wasmz_linker_new();
+    wasmz_module_t *mod = NULL;
+    wasmz_instance_t *inst = NULL;
+
+    wasmkit_ctx_t wk;
+    wasmkit_policy_t pol = wasmkit_policy_default_esp32s3();
+    wasmkit_ctx_init(&wk, &pol);
+    wasmkit_ctx_attach_lvgl(&wk, disp);
+
+    check_ok(wasmkit_register_all(linker, &wk), "lvgl trap register_all");
+    if (!check_ok(wasmz_module_new(engine, wasm_bytes, wasm_len, &mod), "lvgl trap compile") &&
+        !check_ok(wasmz_instance_new_with_linker(store, mod, linker, &inst), "lvgl trap inst")) {
+        wasmz_error_t *trap = wasmz_instance_call(inst, "leak_lvgl_and_trap", NULL, 0, NULL, 0);
+        CHECK(trap != NULL, "leak_lvgl_and_trap should trap");
+        if (trap) {
+            printf("      LVGL trapped cleanly: %s\n", wasmz_error_message(trap));
+            wasmz_error_delete(trap);
+        }
+        CHECK(wk.lvgl.styles[0].in_use, "lvgl style should be active before cleanup");
+        CHECK(wk.lvgl.objs[0].in_use, "lvgl obj should be active before cleanup");
+        CHECK(wk.lvgl.timers[0].in_use, "lvgl timer should be active before cleanup");
+        wasmkit_ctx_cleanup(&wk);
+        CHECK(!wk.lvgl.styles[0].in_use, "lvgl style reclaimed by cleanup");
+        CHECK(!wk.lvgl.objs[0].in_use, "lvgl obj reclaimed by cleanup");
+        CHECK(!wk.lvgl.timers[0].in_use, "lvgl timer reclaimed by cleanup");
+    }
+
+    wasmz_instance_delete(inst);
+    wasmz_module_delete(mod);
+    wasmz_linker_delete(linker);
+    wasmz_store_delete(store);
+    wasmz_engine_delete(engine);
+}
+
 void app_main(void)
 {
     esp_chip_info_t chip_info;
@@ -557,6 +589,22 @@ void app_main(void)
            heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
            heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
+    /* Start host-native LVGL 9 + esp_lcd ST7789 DMA driver once at boot */
+    wasmkit_lvgl_esp32_cfg_t lcd_cfg = {
+        .spi_host = SPI2_HOST,
+        .sclk_pin = 12,
+        .mosi_pin = 11,
+        .cs_pin = 10,
+        .dc_pin = 16,
+        .res_pin = 17,
+        .bl_pin = -1,
+        .clock_hz = 20000000,
+        .width = 240,
+        .height = 240,
+    };
+    lv_display_t *disp = wasmkit_lvgl_esp32s3_start(&lcd_cfg);
+    CHECK(disp != NULL, "wasmkit_lvgl_esp32s3_start should succeed");
+
     test_fib();
     test_capi_and_host_imports();
     test_linear_memory_and_limit();
@@ -564,6 +612,47 @@ void app_main(void)
     test_trap_and_validation();
     test_wasmkit_hw_demo();
     test_wasmkit_trap_cleanup();
+    test_wasmkit_lvgl_trap_cleanup(disp);
+
+    /* [9/9] Launch live Rust LVGL Reactor system monitor (sysmon_rust.wasm) */
+    const uint8_t *lv_bytes = _binary_sysmon_rust_wasm_start;
+    size_t lv_len = (size_t)(_binary_sysmon_rust_wasm_end - _binary_sysmon_rust_wasm_start);
+    printf("[9/9] Running Rust LVGL Resource Monitor (sysmon_rust.wasm = %zu bytes)...\n", lv_len);
+
+    wasmz_engine_t *engine = wasmz_engine_new();
+    wasmz_store_t *store = wasmz_store_new(engine);
+    wasmz_linker_t *linker = wasmz_linker_new();
+    wasmz_module_t *mod = NULL;
+    wasmz_instance_t *inst = NULL;
+
+    wasmkit_ctx_t wk;
+    wasmkit_policy_t pol = wasmkit_policy_default_esp32s3();
+    wasmkit_ctx_init(&wk, &pol);
+    wasmkit_ctx_attach_lvgl(&wk, disp);
+    CHECK(!check_ok(wasmkit_register_all(linker, &wk), "lvgl reactor register_all"), "lvgl reactor register_all");
+
+    bool reactor_ready = false;
+    if (!check_ok(wasmz_module_new(engine, lv_bytes, lv_len, &mod), "lvgl compile") &&
+        !check_ok(wasmz_instance_new_with_linker(store, mod, linker, &inst), "lvgl inst")) {
+        wasmz_val_t init_res = wasmz_val_i32(-1);
+        if (!check_ok(wasmz_instance_call(inst, "on_init", NULL, 0, &init_res, 1), "lvgl on_init")) {
+            CHECK(init_res.of.i32 == 0, "lvgl on_init() returned %" PRId32, init_res.of.i32);
+            reactor_ready = (init_res.of.i32 == 0);
+        }
+        if (reactor_ready) {
+            int32_t total_events = 0;
+            int64_t t_end = esp_timer_get_time() + 1600000LL;
+            while (esp_timer_get_time() < t_end && total_events < 2) {
+                int32_t n = 0;
+                if (check_ok(wasmkit_lvgl_pump_reactor(inst, &wk.lvgl, 50, &n), "lvgl pump")) {
+                    break;
+                }
+                total_events += n;
+            }
+            printf("      [lvgl-reactor] dispatched %" PRId32 " events\n", total_events);
+            CHECK(total_events >= 2, "expected >=2 reactor timer events, got %" PRId32, total_events);
+        }
+    }
 
     printf("Heap after : internal_free=%zu (min=%zu), spiram_free=%zu (min=%zu)\n",
            heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -579,4 +668,24 @@ void app_main(void)
         printf("=== WASMZ ESP32-S3 TESTS FAILED (%d) ===\n", failures);
     }
     fflush(stdout);
+
+    if (failures == 0 && reactor_ready) {
+        /* Keep driving live Wasm Reactor dashboard on the physical ST7789 screen */
+        for (;;) {
+            int32_t n = 0;
+            wasmz_error_t *err = wasmkit_lvgl_pump_reactor(inst, &wk.lvgl, 100, &n);
+            if (err) {
+                printf("[lvgl-reactor] trapped: %s\n", wasmz_error_message(err));
+                wasmz_error_delete(err);
+                break;
+            }
+        }
+    }
+
+    wasmkit_ctx_cleanup(&wk);
+    wasmz_instance_delete(inst);
+    wasmz_module_delete(mod);
+    wasmz_linker_delete(linker);
+    wasmz_store_delete(store);
+    wasmz_engine_delete(engine);
 }

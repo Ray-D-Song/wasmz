@@ -1,0 +1,19 @@
+[workspace]
+
+[package]
+name = "sysmon_rust"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wasmkit = { path = "../../sdk/rust/wasmkit" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
