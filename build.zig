@@ -609,10 +609,37 @@ pub fn build(b: *std.Build) void {
         .{ .custom = "esp32s3/include" },
         "zig.h",
     );
-    const esp32s3_step = b.step("esp32s3", "Emit freestanding C source (wasmz.c) for ESP32-S3 / ESP-IDF");
+    const esp32s3_step = b.step("esp32s3", "Emit freestanding C source (wasmz.c) + demo guest wasm for ESP32-S3");
     esp32s3_step.dependOn(&install_esp32s3_c.step);
     esp32s3_step.dependOn(&install_esp32s3_h.step);
     esp32s3_step.dependOn(&install_esp32s3_zig_h.step);
+
+    // Compile the Zig hardware demo guest (`hw_demo.wasm`) into zig-out/esp32s3/
+    const esp32s3_guest_sdk_mod = b.createModule(.{
+        .root_source_file = b.path("ports/esp32s3/sdk/zig/wasmkit.zig"),
+        .target = wasm_target,
+        .optimize = .small,
+    });
+    const esp32s3_hw_demo_wasm = b.addExecutable(.{
+        .name = "hw_demo",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("ports/esp32s3/examples/hw_demo_zig/main.zig"),
+            .target = wasm_target,
+            .optimize = .small,
+            .single_threaded = true,
+            .strip = true,
+            .imports = &.{
+                .{ .name = "wasmkit", .module = esp32s3_guest_sdk_mod },
+            },
+        }),
+    });
+    esp32s3_hw_demo_wasm.rdynamic = true;
+    esp32s3_hw_demo_wasm.entry = .disabled;
+
+    const install_hw_demo = b.addInstallArtifact(esp32s3_hw_demo_wasm, .{
+        .dest_dir = .{ .override = .{ .custom = "esp32s3" } },
+    });
+    esp32s3_step.dependOn(&install_hw_demo.step);
 
     // ── SQLite WASM fixture ───────────────────────────────────────────────────
     //

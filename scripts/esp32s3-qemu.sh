@@ -17,7 +17,7 @@ if [[ ! -x "$QEMU_BIN" ]]; then
     exit 1
 fi
 
-echo "[1/4] Emitting freestanding C source via Zig 0.17.1..."
+echo "[1/4] Emitting freestanding C source + hw_demo.wasm via Zig 0.17.1..."
 cd "$ROOT"
 mise exec -- zig build esp32s3
 
@@ -30,21 +30,38 @@ if [[ ! -f sdkconfig ]] || ! grep -q 'CONFIG_IDF_TARGET="esp32s3"' sdkconfig; th
 fi
 idf.py build
 
-echo "[3/4] Merging 16MB flash image for QEMU..."
+echo "[3/4] Merging 16MB flash image + QEMU eFuse image..."
 cd "$BUILD_DIR"
 python -m esptool --chip esp32s3 merge_bin \
     --fill-flash-size 16MB \
     -o "$BUILD_DIR/flash_image.bin" \
     @flash_args >/dev/null
 
+python - "$BUILD_DIR/qemu_efuse.bin" << 'PYEOF'
+import sys
+
+# ESP32-S3 eFuse layout in QEMU nvram:
+# - EFUSE_BLK0 (bytes  0..23): 6 words
+# - EFUSE_BLK1 (bytes 24..47): 6 words -> WAFER_VERSION_MINOR_LO at bit 114 -> byte 38 = 0x0c (rev 0.3)
+# - EFUSE_BLK2 (bytes 48..79): 8 words -> BLK_VERSION_MAJOR at bit 128 -> byte 64 = 0x01 (ADC calib V1)
+efuse = bytearray(1024)
+efuse[38] = 0x0c
+efuse[64] = 0x01
+with open(sys.argv[1], "wb") as f:
+    f.write(efuse)
+PYEOF
+
 echo "[4/4] Running Espressif QEMU (-M esp32s3)..."
-python - "$QEMU_BIN" "$BUILD_DIR/flash_image.bin" << 'PYEOF'
+python - "$QEMU_BIN" "$BUILD_DIR/flash_image.bin" "$BUILD_DIR/qemu_efuse.bin" << 'PYEOF'
+import os
+import select
 import subprocess
 import sys
 import time
 
 qemu_bin = sys.argv[1]
 flash_img = sys.argv[2]
+efuse_img = sys.argv[3]
 
 cmd = [
     qemu_bin,
@@ -52,6 +69,8 @@ cmd = [
     "-M", "esp32s3",
     "-m", "32M",
     "-drive", f"file={flash_img},if=mtd,format=raw",
+    "-drive", f"file={efuse_img},if=none,format=raw,id=efuse",
+    "-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse",
     "-global", "driver=timer.esp32s3.timg,property=wdt_disable,value=true",
     "-global", "driver=ssi_psram,property=is_octal,value=true",
     "-serial", "mon:stdio",
@@ -62,29 +81,32 @@ proc = subprocess.Popen(
     stdout=subprocess.PIPE,
     stderr=subprocess.STDOUT,
     stdin=subprocess.DEVNULL,
-    text=True,
-    errors="replace",
-    bufsize=1,
 )
 
+fd = proc.stdout.fileno()
 deadline = time.monotonic() + 30.0
+buf = ""
 passed = False
 failed = False
 
 try:
     while time.monotonic() < deadline:
-        line = proc.stdout.readline()
-        if not line:
+        r, _, _ = select.select([fd], [], [], 0.2)
+        if not r:
             if proc.poll() is not None:
                 break
-            time.sleep(0.05)
             continue
-        sys.stdout.write(line)
+        data = os.read(fd, 4096)
+        if not data:
+            break
+        text = data.decode("utf-8", errors="replace")
+        sys.stdout.write(text)
         sys.stdout.flush()
-        if "=== WASMZ ESP32-S3 ALL TESTS PASSED ===" in line:
+        buf += text
+        if "=== WASMZ ESP32-S3 ALL TESTS PASSED ===" in buf:
             passed = True
             break
-        if "=== WASMZ ESP32-S3 TESTS FAILED" in line or "Guru Meditation Error" in line or "abort() was called" in line:
+        if "=== WASMZ ESP32-S3 TESTS FAILED" in buf or "Guru Meditation Error" in buf or "abort() was called" in buf:
             failed = True
             break
 finally:

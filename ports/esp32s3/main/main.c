@@ -12,7 +12,11 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "wasmkit.h"
 #include "wasmz.h"
+
+extern const uint8_t _binary_hw_demo_wasm_start[] asm("_binary_hw_demo_wasm_start");
+extern const uint8_t _binary_hw_demo_wasm_end[] asm("_binary_hw_demo_wasm_end");
 
 static int failures = 0;
 
@@ -443,6 +447,78 @@ static void test_trap_and_validation(void)
     wasmz_engine_delete(engine);
 }
 
+static void test_wasmkit_hw_demo(void)
+{
+    const uint8_t *wasm_bytes = _binary_hw_demo_wasm_start;
+    size_t wasm_len = (size_t)(_binary_hw_demo_wasm_end - _binary_hw_demo_wasm_start);
+    printf("[6/7] Running Zig->Wasm hardware demo (hw_demo.wasm = %zu bytes)...\n", wasm_len);
+
+    wasmz_engine_t *engine = wasmz_engine_new();
+    wasmz_store_t *store = wasmz_store_new(engine);
+    wasmz_linker_t *linker = wasmz_linker_new();
+    wasmz_module_t *mod = NULL;
+    wasmz_instance_t *inst = NULL;
+
+    wasmkit_ctx_t wk;
+    wasmkit_policy_t pol = wasmkit_policy_default_esp32s3();
+    wasmkit_ctx_init(&wk, &pol);
+
+    CHECK(!check_ok(wasmkit_register_all(linker, &wk), "wasmkit_register_all"), "register_all");
+    if (!check_ok(wasmz_module_new(engine, wasm_bytes, wasm_len, &mod), "hw_demo compile") &&
+        !check_ok(wasmz_instance_new_with_linker(store, mod, linker, &inst), "hw_demo inst")) {
+        wasmz_val_t res = wasmz_val_i32(-1);
+        if (!check_ok(wasmz_instance_call(inst, "run_hw_demo", NULL, 0, &res, 1), "run_hw_demo")) {
+            CHECK(res.of.i32 == 0, "run_hw_demo() returned %" PRId32, res.of.i32);
+        }
+    }
+
+    wasmkit_ctx_cleanup(&wk);
+    wasmz_instance_delete(inst);
+    wasmz_module_delete(mod);
+    wasmz_linker_delete(linker);
+    wasmz_store_delete(store);
+    wasmz_engine_delete(engine);
+}
+
+static void test_wasmkit_trap_cleanup(void)
+{
+    const uint8_t *wasm_bytes = _binary_hw_demo_wasm_start;
+    size_t wasm_len = (size_t)(_binary_hw_demo_wasm_end - _binary_hw_demo_wasm_start);
+    printf("[7/7] Running wasmkit trap + automatic resource reclaim...\n");
+
+    wasmz_engine_t *engine = wasmz_engine_new();
+    wasmz_store_t *store = wasmz_store_new(engine);
+    wasmz_linker_t *linker = wasmz_linker_new();
+    wasmz_module_t *mod = NULL;
+    wasmz_instance_t *inst = NULL;
+
+    wasmkit_ctx_t wk;
+    wasmkit_policy_t pol = wasmkit_policy_default_esp32s3();
+    wasmkit_ctx_init(&wk, &pol);
+
+    check_ok(wasmkit_register_all(linker, &wk), "trap cleanup register_all");
+    if (!check_ok(wasmz_module_new(engine, wasm_bytes, wasm_len, &mod), "trap cleanup compile") &&
+        !check_ok(wasmz_instance_new_with_linker(store, mod, linker, &inst), "trap cleanup inst")) {
+        wasmz_error_t *trap = wasmz_instance_call(inst, "leak_and_trap", NULL, 0, NULL, 0);
+        CHECK(trap != NULL, "leak_and_trap should trap");
+        if (trap) {
+            printf("      trapped as expected: %s\n", wasmz_error_message(trap));
+            wasmz_error_delete(trap);
+        }
+        CHECK(wk.pwm[0].in_use, "pwm handle should be active before cleanup");
+        CHECK(wk.rgb[0].in_use, "rgb handle should be active before cleanup");
+        wasmkit_ctx_cleanup(&wk);
+        CHECK(!wk.pwm[0].in_use, "pwm handle reclaimed by cleanup");
+        CHECK(!wk.rgb[0].in_use, "rgb handle reclaimed by cleanup");
+    }
+
+    wasmz_instance_delete(inst);
+    wasmz_module_delete(mod);
+    wasmz_linker_delete(linker);
+    wasmz_store_delete(store);
+    wasmz_engine_delete(engine);
+}
+
 void app_main(void)
 {
     esp_chip_info_t chip_info;
@@ -464,6 +540,8 @@ void app_main(void)
     test_linear_memory_and_limit();
     test_psram_large_memory();
     test_trap_and_validation();
+    test_wasmkit_hw_demo();
+    test_wasmkit_trap_cleanup();
 
     printf("Heap after : internal_free=%zu (min=%zu), spiram_free=%zu (min=%zu)\n",
            heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
