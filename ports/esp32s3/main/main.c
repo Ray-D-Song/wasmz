@@ -22,6 +22,9 @@ extern const uint8_t _binary_lvgl_demo_wasm_end[] asm("_binary_lvgl_demo_wasm_en
 extern const uint8_t _binary_sysmon_rust_wasm_start[] asm("_binary_sysmon_rust_wasm_start");
 extern const uint8_t _binary_sysmon_rust_wasm_end[] asm("_binary_sysmon_rust_wasm_end");
 
+void wasm_supervisor_run(lv_display_t *disp, void (*run_tests_cb)(void));
+bool wasm_supervisor_test_spiffs_hotswap(lv_display_t *disp);
+
 static int failures = 0;
 
 #define CHECK(cond, fmt, ...)                                      \
@@ -573,6 +576,86 @@ static void test_wasmkit_lvgl_trap_cleanup(lv_display_t *disp)
     wasmz_engine_delete(engine);
 }
 
+static lv_display_t *s_boot_disp = NULL;
+
+static void run_verification_suite(void)
+{
+    lv_display_t *disp = s_boot_disp;
+    failures = 0;
+
+    test_fib();
+    test_capi_and_host_imports();
+    test_linear_memory_and_limit();
+    test_psram_large_memory();
+    test_trap_and_validation();
+    test_wasmkit_hw_demo();
+    test_wasmkit_trap_cleanup();
+    test_wasmkit_lvgl_trap_cleanup(disp);
+
+    /* [9/10] Launch live Rust LVGL Reactor system monitor (sysmon_rust.wasm) */
+    const uint8_t *lv_bytes = _binary_sysmon_rust_wasm_start;
+    size_t lv_len = (size_t)(_binary_sysmon_rust_wasm_end - _binary_sysmon_rust_wasm_start);
+    printf("[9/10] Running Rust LVGL Resource Monitor (sysmon_rust.wasm = %zu bytes)...\n", lv_len);
+
+    wasmz_engine_t *engine = wasmz_engine_new();
+    wasmz_store_t *store = wasmz_store_new(engine);
+    wasmz_linker_t *linker = wasmz_linker_new();
+    wasmz_module_t *mod = NULL;
+    wasmz_instance_t *inst = NULL;
+
+    wasmkit_ctx_t wk;
+    wasmkit_policy_t pol = wasmkit_policy_default_esp32s3();
+    wasmkit_ctx_init(&wk, &pol);
+    wasmkit_ctx_attach_lvgl(&wk, disp);
+    CHECK(!check_ok(wasmkit_register_all(linker, &wk), "lvgl reactor register_all"), "lvgl reactor register_all");
+
+    if (!check_ok(wasmz_module_new(engine, lv_bytes, lv_len, &mod), "lvgl compile") &&
+        !check_ok(wasmz_instance_new_with_linker(store, mod, linker, &inst), "lvgl inst")) {
+        wasmz_val_t init_res = wasmz_val_i32(-1);
+        if (!check_ok(wasmz_instance_call(inst, "on_init", NULL, 0, &init_res, 1), "lvgl on_init")) {
+            CHECK(init_res.of.i32 == 0, "lvgl on_init() returned %" PRId32, init_res.of.i32);
+        }
+        if (init_res.of.i32 == 0) {
+            int32_t total_events = 0;
+            int64_t t_end = esp_timer_get_time() + 1600000LL;
+            while (esp_timer_get_time() < t_end && total_events < 2) {
+                int32_t n = 0;
+                if (check_ok(wasmkit_lvgl_pump_reactor(inst, &wk.lvgl, 50, &n), "lvgl pump")) {
+                    break;
+                }
+                total_events += n;
+            }
+            printf("      [lvgl-reactor] dispatched %" PRId32 " events\n", total_events);
+            CHECK(total_events >= 2, "expected >=2 reactor timer events, got %" PRId32, total_events);
+        }
+    }
+
+    wasmkit_ctx_cleanup(&wk);
+    wasmz_instance_delete(inst);
+    wasmz_module_delete(mod);
+    wasmz_linker_delete(linker);
+    wasmz_store_delete(store);
+    wasmz_engine_delete(engine);
+
+    printf("[10/10] Running SPIFFS /wasm store + hot-swap supervisor test...\n");
+    CHECK(wasm_supervisor_test_spiffs_hotswap(disp), "SPIFFS hot-swap test should pass");
+
+    printf("Heap after : internal_free=%zu (min=%zu), spiram_free=%zu (min=%zu)\n",
+           heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+           heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+           heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+           heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM));
+    printf("Main task stack high-water mark: %lu bytes free\n",
+           (unsigned long)uxTaskGetStackHighWaterMark(NULL));
+
+    if (failures == 0) {
+        printf("=== WASMZ ESP32-S3 ALL TESTS PASSED ===\n");
+    } else {
+        printf("=== WASMZ ESP32-S3 TESTS FAILED (%d) ===\n", failures);
+    }
+    fflush(stdout);
+}
+
 void app_main(void)
 {
     esp_chip_info_t chip_info;
@@ -580,7 +663,7 @@ void app_main(void)
     uint32_t flash_size = 0;
     esp_flash_get_size(NULL, &flash_size);
 
-    printf("\n=== wasmz ESP32-S3 Verification ===\n");
+    printf("\n=== esp32-wasm-runtime (wasmz ESP32-S3) ===\n");
     printf("Chip: %s, cores=%d, rev=%d, flash=%" PRIu32 "MB\n",
            CONFIG_IDF_TARGET, chip_info.cores, chip_info.revision,
            flash_size / (1024 * 1024));
@@ -602,90 +685,16 @@ void app_main(void)
         .width = 240,
         .height = 240,
     };
-    lv_display_t *disp = wasmkit_lvgl_esp32s3_start(&lcd_cfg);
-    CHECK(disp != NULL, "wasmkit_lvgl_esp32s3_start should succeed");
+    s_boot_disp = wasmkit_lvgl_esp32s3_start(&lcd_cfg);
+    CHECK(s_boot_disp != NULL, "wasmkit_lvgl_esp32s3_start should succeed");
 
-    test_fib();
-    test_capi_and_host_imports();
-    test_linear_memory_and_limit();
-    test_psram_large_memory();
-    test_trap_and_validation();
-    test_wasmkit_hw_demo();
-    test_wasmkit_trap_cleanup();
-    test_wasmkit_lvgl_trap_cleanup(disp);
+    CHECK(wasmkit_net_storage_init(), "SPIFFS /wasm storage init should succeed");
 
-    /* [9/9] Launch live Rust LVGL Reactor system monitor (sysmon_rust.wasm) */
-    const uint8_t *lv_bytes = _binary_sysmon_rust_wasm_start;
-    size_t lv_len = (size_t)(_binary_sysmon_rust_wasm_end - _binary_sysmon_rust_wasm_start);
-    printf("[9/9] Running Rust LVGL Resource Monitor (sysmon_rust.wasm = %zu bytes)...\n", lv_len);
-
-    wasmz_engine_t *engine = wasmz_engine_new();
-    wasmz_store_t *store = wasmz_store_new(engine);
-    wasmz_linker_t *linker = wasmz_linker_new();
-    wasmz_module_t *mod = NULL;
-    wasmz_instance_t *inst = NULL;
-
-    wasmkit_ctx_t wk;
-    wasmkit_policy_t pol = wasmkit_policy_default_esp32s3();
-    wasmkit_ctx_init(&wk, &pol);
-    wasmkit_ctx_attach_lvgl(&wk, disp);
-    CHECK(!check_ok(wasmkit_register_all(linker, &wk), "lvgl reactor register_all"), "lvgl reactor register_all");
-
-    bool reactor_ready = false;
-    if (!check_ok(wasmz_module_new(engine, lv_bytes, lv_len, &mod), "lvgl compile") &&
-        !check_ok(wasmz_instance_new_with_linker(store, mod, linker, &inst), "lvgl inst")) {
-        wasmz_val_t init_res = wasmz_val_i32(-1);
-        if (!check_ok(wasmz_instance_call(inst, "on_init", NULL, 0, &init_res, 1), "lvgl on_init")) {
-            CHECK(init_res.of.i32 == 0, "lvgl on_init() returned %" PRId32, init_res.of.i32);
-            reactor_ready = (init_res.of.i32 == 0);
-        }
-        if (reactor_ready) {
-            int32_t total_events = 0;
-            int64_t t_end = esp_timer_get_time() + 1600000LL;
-            while (esp_timer_get_time() < t_end && total_events < 2) {
-                int32_t n = 0;
-                if (check_ok(wasmkit_lvgl_pump_reactor(inst, &wk.lvgl, 50, &n), "lvgl pump")) {
-                    break;
-                }
-                total_events += n;
-            }
-            printf("      [lvgl-reactor] dispatched %" PRId32 " events\n", total_events);
-            CHECK(total_events >= 2, "expected >=2 reactor timer events, got %" PRId32, total_events);
-        }
+    if (wasmkit_is_qemu()) {
+        run_verification_suite();
+        return;
     }
 
-    printf("Heap after : internal_free=%zu (min=%zu), spiram_free=%zu (min=%zu)\n",
-           heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-           heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
-           heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-           heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM));
-    printf("Main task stack high-water mark: %lu bytes free\n",
-           (unsigned long)uxTaskGetStackHighWaterMark(NULL));
-
-    if (failures == 0) {
-        printf("=== WASMZ ESP32-S3 ALL TESTS PASSED ===\n");
-    } else {
-        printf("=== WASMZ ESP32-S3 TESTS FAILED (%d) ===\n", failures);
-    }
-    fflush(stdout);
-
-    if (failures == 0 && reactor_ready) {
-        /* Keep driving live Wasm Reactor dashboard on the physical ST7789 screen */
-        for (;;) {
-            int32_t n = 0;
-            wasmz_error_t *err = wasmkit_lvgl_pump_reactor(inst, &wk.lvgl, 100, &n);
-            if (err) {
-                printf("[lvgl-reactor] trapped: %s\n", wasmz_error_message(err));
-                wasmz_error_delete(err);
-                break;
-            }
-        }
-    }
-
-    wasmkit_ctx_cleanup(&wk);
-    wasmz_instance_delete(inst);
-    wasmz_module_delete(mod);
-    wasmz_linker_delete(linker);
-    wasmz_store_delete(store);
-    wasmz_engine_delete(engine);
+    /* Real hardware: enter persistent Wasm Supervisor + Wi-Fi LAN OTA runtime */
+    wasm_supervisor_run(s_boot_disp, run_verification_suite);
 }

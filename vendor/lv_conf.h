@@ -96,8 +96,8 @@
 #define LV_USE_TABVIEW          1
 #define LV_USE_TEXTAREA         1
 
-/* Desktop SDL2 backend (disabled automatically on ESP-IDF) */
-#ifndef ESP_PLATFORM
+/* Desktop SDL2 backend (disabled automatically on ESP-IDF or Qt desktop sim) */
+#if !defined(ESP_PLATFORM) && !defined(WASMKIT_LVGL_NO_SDL)
     #define LV_USE_SDL              1
     #if LV_USE_SDL
         #define LV_SDL_INCLUDE_PATH     <SDL2/SDL.h>

@@ -402,13 +402,26 @@ void wasmkit_lvgl_ctx_cleanup(wasmkit_lvgl_ctx_t *ctx)
     ctx->enabled = false;
 }
 
+void wasmkit_lvgl_request_stop(wasmkit_lvgl_ctx_t *ctx)
+{
+    if (!ctx) {
+        return;
+    }
+    ctx->stop_requested = true;
+    if (ctx->evt_sync) {
+        wasmkit_lvgl_evt_sync_lock(ctx->evt_sync);
+        wasmkit_lvgl_evt_sync_signal(ctx->evt_sync);
+        wasmkit_lvgl_evt_sync_unlock(ctx->evt_sync);
+    }
+}
+
 wasmz_error_t *wasmkit_lvgl_pump_reactor(wasmz_instance_t *inst, wasmkit_lvgl_ctx_t *ctx,
                                          int32_t timeout_ms, int32_t *out_dispatched)
 {
     if (out_dispatched) {
         *out_dispatched = 0;
     }
-    if (!inst || !ctx || !ctx->enabled) {
+    if (!inst || !ctx || !ctx->enabled || ctx->stop_requested) {
         return NULL;
     }
 
@@ -418,13 +431,16 @@ wasmz_error_t *wasmkit_lvgl_pump_reactor(wasmz_instance_t *inst, wasmkit_lvgl_ct
             return NULL;
         }
         wasmkit_lvgl_evt_sync_wait(ctx->evt_sync, timeout_ms);
-        if (!pop_event(ctx, &ev)) {
+        if (ctx->stop_requested || !pop_event(ctx, &ev)) {
             return NULL;
         }
     }
 
     int32_t count = 0;
     do {
+        if (ctx->stop_requested) {
+            break;
+        }
         wasmz_val_t args[4] = {
             wasmz_val_i32(ev.cb_id),
             wasmz_val_i32(ev.obj_h),
@@ -512,9 +528,17 @@ static int host_wait_event(void *hd, void *vm, const wasmz_val_t *p, size_t pc, 
 {
     wasmkit_lvgl_ctx_t *ctx = (wasmkit_lvgl_ctx_t *)hd;
     if (!ctx || !ctx->enabled || pc != 2 || rc != 1) LV_RET_I32(WASMKIT_LVGL_ERR_INVALID_ARG);
+    if (ctx->stop_requested) {
+        wasmz_context_trap(vm, "app stopped");
+        return 1;
+    }
     wasmkit_lvgl_event_t ev;
     if (!pop_event(ctx, &ev)) {
         wasmkit_lvgl_evt_sync_wait(ctx->evt_sync, p[1].of.i32);
+        if (ctx->stop_requested) {
+            wasmz_context_trap(vm, "app stopped");
+            return 1;
+        }
         if (!pop_event(ctx, &ev)) {
             LV_RET_I32(0);
         }

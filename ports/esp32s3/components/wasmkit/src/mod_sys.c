@@ -171,6 +171,8 @@ static int host_log(void *host_data, void *vm_ctx, const wasmz_val_t *params,
         WASMKIT_RET_I32(WASMKIT_ERR_MEM_OOB);
     }
     buf[n] = '\0';
+    wasmkit_net_log_append(buf, n);
+    wasmkit_net_log_append("\n", 1);
 
     switch (level) {
         case 0: ESP_LOGE("wasm", "%s", buf); break;

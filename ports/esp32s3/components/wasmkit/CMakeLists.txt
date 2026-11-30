@@ -13,12 +13,19 @@ idf_component_register(
         "src/mod_nvs.c"
         "src/mod_lvgl.c"
         "src/lvgl_port_esp32s3.c"
+        "src/net_ota.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "src"
     REQUIRES
         wasmz
         lvgl
         esp_lcd
+        esp_wifi
+        esp_netif
+        esp_event
+        esp_http_server
+        spiffs
+        lwip
         esp_timer
         esp_driver_gpio
         esp_driver_ledc

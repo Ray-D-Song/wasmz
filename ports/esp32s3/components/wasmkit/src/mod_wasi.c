@@ -50,6 +50,7 @@ static int host_fd_write(void *host_data, void *vm_ctx, const wasmz_val_t *param
                 WASMKIT_RET_I32(WASI_EFAULT);
             }
             fwrite(chunk, 1, n, out);
+            wasmkit_net_log_append((const char *)chunk, n);
             off += n;
             total += n;
         }

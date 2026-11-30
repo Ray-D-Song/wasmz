@@ -16,6 +16,7 @@
 #include "freertos/queue.h"
 #include "nvs.h"
 #include "wasmkit_lvgl.h"
+#include "wasmkit_net.h"
 #include "wasmz.h"
 
 #ifdef __cplusplus
@@ -178,6 +179,7 @@ void wasmkit_ctx_attach_lvgl(wasmkit_ctx_t *ctx, lv_display_t *disp);
 void wasmkit_ctx_cleanup(wasmkit_ctx_t *ctx);
 
 bool wasmkit_ctx_exited(const wasmkit_ctx_t *ctx, int32_t *out_code);
+bool wasmkit_is_qemu(void);
 
 /* ── Linker registration ───────────────────────────────────────────────── */
 

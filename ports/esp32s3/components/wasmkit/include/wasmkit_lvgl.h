@@ -170,6 +170,7 @@ typedef struct {
 
 struct wasmkit_lvgl_ctx {
     bool enabled;
+    volatile bool stop_requested;
     lv_display_t *disp;
     lv_obj_t *root; /* Isolated sandbox root container on active display */
 
@@ -200,6 +201,9 @@ wasmz_error_t *wasmkit_lvgl_pump_reactor(
     int32_t timeout_ms,
     int32_t *out_dispatched
 );
+
+/* Signals an active Reactor wait/pump loop to wake up and exit immediately (safe from any thread). */
+void wasmkit_lvgl_request_stop(wasmkit_lvgl_ctx_t *ctx);
 
 /* Platform hooks implemented per host (ESP32-S3 FreeRTOS vs macOS SDL2 pthreads) */
 void wasmkit_lvgl_port_lock(void);
