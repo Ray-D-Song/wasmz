@@ -13,9 +13,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const wasmz = @import("wasmz");
-const wasi = @import("wasi");
-
 const is_freestanding = builtin.target.os.tag == .freestanding;
+const wasi = if (is_freestanding) struct {} else @import("wasi");
+
 pub const std_options: std.Options = if (is_freestanding) .{
     .page_size_min = 4096,
     .page_size_max = 4096,
@@ -1386,7 +1386,8 @@ export fn wasmz_memory_new(
 
     var mem: Memory = if (is_shared != 0) blk: {
         const m = max_opt orelse return makeErrorKind(ERR_RUNTIME, "shared memory requires maximum", .{});
-        const shared = SharedMemory.init(alloc, std.Io.Threaded.global_single_threaded.io(), initial, m) catch |err|
+        const mem_io = if (comptime is_freestanding) std.Io.failing else std.Io.Threaded.global_single_threaded.io();
+        const shared = SharedMemory.init(alloc, mem_io, initial, m) catch |err|
             return makeErrorKind(ERR_RUNTIME, "shared memory init failed: {s}", .{@errorName(err)});
         break :blk Memory.initShared(shared);
     } else blk: {
@@ -2086,11 +2087,12 @@ export fn wasmz_linker_define_table(
 
 // WASI Preview 1 host
 
-const CWasiHost = struct {
+const CWasiHost = if (is_freestanding) struct {} else struct {
     host: wasi.preview1.Host,
 };
 
 export fn wasmz_wasi_host_new() ?*wasmz_wasi_host_t {
+    if (comptime is_freestanding) return null;
     const wh = alloc.create(CWasiHost) catch return null;
     wh.* = .{
         .host = wasi.preview1.Host.init(alloc, std.Io.Threaded.global_single_threaded.io()),
@@ -2105,6 +2107,7 @@ export fn wasmz_wasi_host_new() ?*wasmz_wasi_host_t {
 }
 
 export fn wasmz_wasi_host_delete(handle: ?*wasmz_wasi_host_t) void {
+    if (comptime is_freestanding) return;
     const h = handle orelse return;
     const wh: *CWasiHost = @ptrCast(@alignCast(h.ptr));
     wh.host.deinit();
@@ -2117,6 +2120,7 @@ export fn wasmz_wasi_host_set_args(
     args_ptr: ?[*]const [*:0]const u8,
     count: usize,
 ) ?*wasmz_error_t {
+    if (comptime is_freestanding) return makeError("wasi host unsupported on freestanding", .{});
     const h = handle orelse return makeError("wasi host is null", .{});
     const wh: *CWasiHost = @ptrCast(@alignCast(h.ptr));
     if (count > 0 and args_ptr == null) return makeError("args is null", .{});
@@ -2135,6 +2139,7 @@ export fn wasmz_wasi_host_set_env(
     vals_ptr: ?[*]const [*:0]const u8,
     count: usize,
 ) ?*wasmz_error_t {
+    if (comptime is_freestanding) return makeError("wasi host unsupported on freestanding", .{});
     const h = handle orelse return makeError("wasi host is null", .{});
     const wh: *CWasiHost = @ptrCast(@alignCast(h.ptr));
     if (count > 0 and (keys_ptr == null or vals_ptr == null)) return makeError("env keys/values null", .{});
@@ -2155,6 +2160,7 @@ export fn wasmz_wasi_host_add_preopen(
     guest_path_ptr: ?[*:0]const u8,
     host_path_ptr: ?[*:0]const u8,
 ) ?*wasmz_error_t {
+    if (comptime is_freestanding) return makeError("wasi host unsupported on freestanding", .{});
     const h = handle orelse return makeError("wasi host is null", .{});
     const gp = guest_path_ptr orelse return makeError("guest_path is null", .{});
     const hp = host_path_ptr orelse return makeError("host_path is null", .{});
@@ -2170,6 +2176,7 @@ export fn wasmz_wasi_host_set_stdio_fds(
     stdout_fd: i32,
     stderr_fd: i32,
 ) void {
+    if (comptime is_freestanding) return;
     const h = handle orelse return;
     const wh: *CWasiHost = @ptrCast(@alignCast(h.ptr));
     if (stdin_fd >= 0) wh.host.setStdinFd(stdin_fd);
@@ -2178,12 +2185,14 @@ export fn wasmz_wasi_host_set_stdio_fds(
 }
 
 export fn wasmz_wasi_host_set_return_on_exit(handle: ?*wasmz_wasi_host_t, return_on_exit: c_int) void {
+    if (comptime is_freestanding) return;
     const h = handle orelse return;
     const wh: *CWasiHost = @ptrCast(@alignCast(h.ptr));
     wh.host.setReturnOnExit(return_on_exit != 0);
 }
 
 export fn wasmz_wasi_host_exit_code(handle: ?*const wasmz_wasi_host_t, out_code: ?*u32) c_int {
+    if (comptime is_freestanding) return 0;
     const h = handle orelse return 0;
     const wh: *const CWasiHost = @ptrCast(@alignCast(h.ptr));
     if (wh.host.exitCode()) |c| {
@@ -2197,6 +2206,7 @@ export fn wasmz_linker_add_wasi(
     linker_handle: ?*wasmz_linker_t,
     wasi_handle: ?*wasmz_wasi_host_t,
 ) ?*wasmz_error_t {
+    if (comptime is_freestanding) return makeError("wasi host unsupported on freestanding", .{});
     const lh = linker_handle orelse return makeError("linker is null", .{});
     const wh_ptr = wasi_handle orelse return makeError("wasi host is null", .{});
     const clinker: *CLinker = @ptrCast(@alignCast(lh.ptr));
