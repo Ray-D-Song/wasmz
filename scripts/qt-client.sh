@@ -10,8 +10,8 @@ BUILD_DIR="$CLIENT_DIR/build"
 cd "$ROOT"
 
 # Ensure host libwasmz shared library and sysmon_rust.wasm are up to date.
-if [[ ! -f "$ROOT/zig-out/lib/libwasmz.dylib" && ! -f "$ROOT/zig-out/lib/libwasmz.so" ]]; then
-    mise exec -- zig build
+if [[ ! -f "$ROOT/zig-out/lib/libwasmz.a" ]]; then
+    mise exec -- zig build -Doptimize=ReleaseFast
 fi
 
 if [[ ! -f "$ROOT/zig-out/esp32s3/sysmon_rust.wasm" ]]; then

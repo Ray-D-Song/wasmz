@@ -2,6 +2,8 @@
 #include <string.h>
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "wasmkit_priv.h"
 
 #define WASI_ESUCCESS 0
@@ -146,6 +148,104 @@ static int host_noop_success(void *host_data, void *vm_ctx, const wasmz_val_t *p
     return 0;
 }
 
+static int host_sched_yield(void *host_data, void *vm_ctx, const wasmz_val_t *params,
+                            size_t param_count, wasmz_val_t *results, size_t result_count)
+{
+    (void)host_data; (void)vm_ctx; (void)params; (void)param_count;
+    taskYIELD();
+    if (result_count >= 1) WASMKIT_RET_I32(WASI_ESUCCESS);
+    return 0;
+}
+
+static int host_poll_oneoff(void *host_data, void *vm_ctx, const wasmz_val_t *params,
+                            size_t param_count, wasmz_val_t *results, size_t result_count)
+{
+    (void)host_data;
+    if (param_count != 4 || result_count != 1) WASMKIT_RET_I32(WASI_EINVAL);
+
+    uint32_t in_ptr = (uint32_t)params[0].of.i32;
+    uint32_t out_ptr = (uint32_t)params[1].of.i32;
+    uint32_t nsubs = (uint32_t)params[2].of.i32;
+    uint32_t nevents_ptr = (uint32_t)params[3].of.i32;
+
+    if (nsubs == 0 || nsubs > 64) {
+        wasmkit_write_u32(vm_ctx, nevents_ptr, 0);
+        WASMKIT_RET_I32(nsubs == 0 ? WASI_ESUCCESS : WASI_EINVAL);
+    }
+
+    uint64_t min_wait_ns = UINT64_MAX;
+    uint64_t now_ns = (uint64_t)esp_timer_get_time() * 1000ULL;
+
+    for (uint32_t i = 0; i < nsubs; i++) {
+        uint8_t sub[48] = {0};
+        if (wasmz_context_read_memory(vm_ctx, in_ptr + i * 48U, sizeof(sub), sub) != 0) {
+            WASMKIT_RET_I32(WASI_EFAULT);
+        }
+        uint8_t tag = sub[8];
+        if (tag == 0) {
+            uint64_t timeout_ns = 0;
+            uint16_t flags = 0;
+            memcpy(&timeout_ns, sub + 24, sizeof(timeout_ns));
+            memcpy(&flags, sub + 40, sizeof(flags));
+            uint64_t wait_ns = (flags & 1U) ? ((timeout_ns > now_ns) ? (timeout_ns - now_ns) : 0ULL) : timeout_ns;
+            if (wait_ns < min_wait_ns) min_wait_ns = wait_ns;
+        } else {
+            min_wait_ns = 0;
+        }
+
+        uint8_t ev[32] = {0};
+        memcpy(ev, sub, 8); /* userdata */
+        ev[10] = tag;       /* type */
+        if (wasmz_context_write_memory(vm_ctx, out_ptr + i * 32U, ev, sizeof(ev)) != 0) {
+            WASMKIT_RET_I32(WASI_EFAULT);
+        }
+    }
+
+    if (min_wait_ns > 0 && min_wait_ns < UINT64_MAX) {
+        uint32_t ms = (uint32_t)(min_wait_ns / 1000000ULL);
+        if (ms > 50U) ms = 50U;
+        if (ms > 0) vTaskDelay(pdMS_TO_TICKS(ms));
+    }
+
+    if (wasmkit_write_u32(vm_ctx, nevents_ptr, nsubs) != 0) {
+        WASMKIT_RET_I32(WASI_EFAULT);
+    }
+    WASMKIT_RET_I32(WASI_ESUCCESS);
+}
+
+static int host_fd_close(void *host_data, void *vm_ctx, const wasmz_val_t *params,
+                         size_t param_count, wasmz_val_t *results, size_t result_count)
+{
+    (void)host_data; (void)vm_ctx;
+    if (param_count != 1 || result_count != 1) WASMKIT_RET_I32(WASI_EINVAL);
+    int32_t fd = params[0].of.i32;
+    WASMKIT_RET_I32((fd >= 0 && fd <= 2) ? WASI_ESUCCESS : WASI_EBADF);
+}
+
+static int host_fd_fdstat_get(void *host_data, void *vm_ctx, const wasmz_val_t *params,
+                              size_t param_count, wasmz_val_t *results, size_t result_count)
+{
+    (void)host_data;
+    if (param_count != 2 || result_count != 1) WASMKIT_RET_I32(WASI_EINVAL);
+    int32_t fd = params[0].of.i32;
+    uint32_t stat_ptr = (uint32_t)params[1].of.i32;
+    if (fd < 0 || fd > 2) WASMKIT_RET_I32(WASI_EBADF);
+    uint8_t st[24] = {0};
+    st[0] = 2; /* __WASI_FILETYPE_CHARACTER_DEVICE */
+    if (wasmz_context_write_memory(vm_ctx, stat_ptr, st, sizeof(st)) != 0) {
+        WASMKIT_RET_I32(WASI_EFAULT);
+    }
+    WASMKIT_RET_I32(WASI_ESUCCESS);
+}
+
+static int host_ret_ebadf(void *host_data, void *vm_ctx, const wasmz_val_t *params,
+                          size_t param_count, wasmz_val_t *results, size_t result_count)
+{
+    (void)host_data; (void)vm_ctx; (void)params; (void)param_count;
+    if (result_count >= 1) WASMKIT_RET_I32(WASI_EBADF);
+    return 0;
+}
+
 wasmz_error_t *wasmkit_register_wasi(wasmz_linker_t *linker, wasmkit_ctx_t *ctx)
 {
     static const char *MOD = "wasi_snapshot_preview1";
@@ -183,5 +283,26 @@ wasmz_error_t *wasmkit_register_wasi(wasmz_linker_t *linker, wasmkit_ctx_t *ctx)
     if ((err = wasmz_linker_define_func(linker, MOD, "environ_get",
                                         two_i32, 2, one_i32, 1,
                                         host_noop_success, ctx)) != NULL) return err;
+    if ((err = wasmz_linker_define_func(linker, MOD, "sched_yield",
+                                        NULL, 0, one_i32, 1,
+                                        host_sched_yield, ctx)) != NULL) return err;
+    if ((err = wasmz_linker_define_func(linker, MOD, "poll_oneoff",
+                                        fd_write_p, 4, one_i32, 1,
+                                        host_poll_oneoff, ctx)) != NULL) return err;
+    if ((err = wasmz_linker_define_func(linker, MOD, "fd_close",
+                                        one_i32, 1, one_i32, 1,
+                                        host_fd_close, ctx)) != NULL) return err;
+    if ((err = wasmz_linker_define_func(linker, MOD, "fd_fdstat_get",
+                                        two_i32, 2, one_i32, 1,
+                                        host_fd_fdstat_get, ctx)) != NULL) return err;
+    if ((err = wasmz_linker_define_func(linker, MOD, "fd_fdstat_set_flags",
+                                        two_i32, 2, one_i32, 1,
+                                        host_noop_success, ctx)) != NULL) return err;
+    if ((err = wasmz_linker_define_func(linker, MOD, "fd_prestat_get",
+                                        two_i32, 2, one_i32, 1,
+                                        host_ret_ebadf, ctx)) != NULL) return err;
+    if ((err = wasmz_linker_define_func(linker, MOD, "fd_prestat_dir_name",
+                                        fd_write_p, 3, one_i32, 1,
+                                        host_ret_ebadf, ctx)) != NULL) return err;
     return NULL;
 }

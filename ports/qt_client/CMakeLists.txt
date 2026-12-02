@@ -8,7 +8,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 SerialPort Network)
+find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 SerialPort Network Svg)
 
 set(WASMZ_ROOT "${CMAKE_CURRENT_LIST_DIR}/../..")
 set(WASMKIT_DIR "${WASMZ_ROOT}/ports/esp32s3/components/wasmkit")
@@ -38,6 +38,15 @@ qt_add_qml_module(wasmz-studio
     VERSION 1.0
     QML_FILES
         qml/Main.qml
+    RESOURCES
+        icons/nav_sim.svg
+        icons/nav_sim_filled.svg
+        icons/nav_lan.svg
+        icons/nav_lan_filled.svg
+        icons/nav_usb.svg
+        icons/nav_usb_filled.svg
+        icons/nav_console.svg
+        icons/nav_console_filled.svg
 )
 
 target_include_directories(wasmz-studio PRIVATE
@@ -58,6 +67,7 @@ target_link_libraries(wasmz-studio PRIVATE
     Qt6::QuickControls2
     Qt6::SerialPort
     Qt6::Network
+    Qt6::Svg
     lvgl
     ${WASMZ_LIB}
 )

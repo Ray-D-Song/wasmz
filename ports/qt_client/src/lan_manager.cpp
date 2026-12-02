@@ -43,7 +43,41 @@ void LanManager::setSelectedIp(const QString &ip) {
     if (m_selectedIp != trimmed) {
         m_selectedIp = trimmed;
         emit selectedChanged();
+        emit selectedDeviceStatsChanged();
     }
+}
+
+qint64 LanManager::selectedPsramFree() const {
+    if (m_selectedIp.isEmpty()) return 0;
+    for (const QVariant &v : m_devices) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("ip")).toString() == m_selectedIp) {
+            return m.value(QStringLiteral("psramFree")).toLongLong();
+        }
+    }
+    return 0;
+}
+
+QString LanManager::selectedWifiSsid() const {
+    if (m_selectedIp.isEmpty()) return QString();
+    for (const QVariant &v : m_devices) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("ip")).toString() == m_selectedIp) {
+            return m.value(QStringLiteral("wifiSsid")).toString();
+        }
+    }
+    return QString();
+}
+
+bool LanManager::selectedApMode() const {
+    if (m_selectedIp.isEmpty()) return false;
+    for (const QVariant &v : m_devices) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("ip")).toString() == m_selectedIp) {
+            return m.value(QStringLiteral("apMode")).toBool();
+        }
+    }
+    return false;
 }
 
 void LanManager::setSelectedPort(int port) {
@@ -200,8 +234,8 @@ void LanManager::uploadWasm(const QString &filePath, const QString &remoteName, 
         return;
     }
     const QByteArray data = f.readAll();
-    if (data.size() < 8 || data.size() > 512 * 1024) {
-        setStatus(QStringLiteral("Invalid wasm size (%1 bytes, max 512KB)").arg(data.size()));
+    if (data.size() < 8 || data.size() > 3 * 1024 * 1024) {
+        setStatus(QStringLiteral("Invalid wasm size (%1 bytes, max 3MB)").arg(data.size()));
         return;
     }
 
@@ -218,19 +252,29 @@ void LanManager::uploadWasm(const QString &filePath, const QString &remoteName, 
     q.addQueryItem(QStringLiteral("activate"), activate ? QStringLiteral("1") : QStringLiteral("0"));
     QNetworkRequest req(apiUrl(QStringLiteral("/api/apps/upload"), q.toString(QUrl::FullyEncoded)));
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/wasm"));
-    req.setTransferTimeout(15000);
+    req.setTransferTimeout(120000);
     applyTokenHeader(req);
 
     setBusy(true);
-    setStatus(QStringLiteral("Uploading %1 (%2 B)...").arg(targetName).arg(data.size()));
-    emit logLine(QStringLiteral("[lan] POST /api/apps/upload?name=%1 (%2 bytes)").arg(targetName).arg(data.size()));
+    setStatus(QStringLiteral("Uploading %1 (%2 KB)...").arg(targetName).arg(data.size() / 1024));
+    emit logLine(QStringLiteral("[lan] POST http://%1:%2/api/apps/upload?name=%3 (%4 bytes)")
+                     .arg(m_selectedIp)
+                     .arg(m_selectedPort)
+                     .arg(targetName)
+                     .arg(data.size()));
 
     QNetworkReply *reply = m_nam.post(req, data);
+    connect(reply, &QNetworkReply::uploadProgress, this, [this, targetName](qint64 sent, qint64 total) {
+        if (total > 0) {
+            setStatus(QStringLiteral("Uploading %1 (%2 / %3 KB)...").arg(targetName).arg(sent / 1024).arg(total / 1024));
+        }
+    });
     connect(reply, &QNetworkReply::finished, this, [this, reply, targetName]() {
         setBusy(false);
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
         const auto err = reply->error();
+        const QString errStr = reply->errorString();
         reply->deleteLater();
 
         if (code == 401) {
@@ -239,8 +283,13 @@ void LanManager::uploadWasm(const QString &filePath, const QString &remoteName, 
             return;
         }
         if (err != QNetworkReply::NoError || code >= 400) {
-            setStatus(QStringLiteral("Upload failed (HTTP %1): %2").arg(code).arg(QString::fromUtf8(body)));
-            emit logLine(QStringLiteral("[lan] upload error: %1").arg(QString::fromUtf8(body)));
+            const QString bodyStr = QString::fromUtf8(body).trimmed();
+            const QString detail = bodyStr.isEmpty() ? errStr : bodyStr;
+            setStatus(QStringLiteral("Upload failed (HTTP %1): %2").arg(code).arg(detail));
+            emit logLine(QStringLiteral("[lan] upload error (HTTP %1, netErr=%2): %3")
+                             .arg(code)
+                             .arg(static_cast<int>(err))
+                             .arg(detail));
             return;
         }
 
@@ -390,6 +439,8 @@ bool LanManager::ingestBeaconJson(const QByteArray &json, const QString &senderI
     entry.insert(QStringLiteral("ip"), ip);
     entry.insert(QStringLiteral("httpPort"), obj.value(QStringLiteral("http_port")).toInt(8080));
     entry.insert(QStringLiteral("apMode"), obj.value(QStringLiteral("ap_mode")).toBool(false));
+    entry.insert(QStringLiteral("wifiSsid"), obj.value(QStringLiteral("wifi_ssid")).toString());
+    entry.insert(QStringLiteral("configuredSsid"), obj.value(QStringLiteral("configured_ssid")).toString());
     entry.insert(QStringLiteral("authRequired"), obj.value(QStringLiteral("auth_required")).toBool(false));
     entry.insert(QStringLiteral("activeApp"), obj.value(QStringLiteral("active_app")).toString());
     entry.insert(QStringLiteral("running"), obj.value(QStringLiteral("running")).toBool(false));
@@ -430,6 +481,7 @@ void LanManager::upsertDevice(const QVariantMap &entry) {
                               entry.value(QStringLiteral("activeApp")).toString()));
     }
     emit devicesChanged();
+    emit selectedDeviceStatsChanged();
 
     if (m_selectedIp.isEmpty()) {
         const int port = entry.value(QStringLiteral("httpPort")).toInt();
@@ -467,4 +519,173 @@ void LanManager::setStatus(const QString &s) {
         m_statusText = s;
         emit statusChanged();
     }
+}
+
+namespace {
+bool readUleb32(const QByteArray &data, int &pos, quint32 &out) {
+    quint64 val = 0;
+    int shift = 0;
+    while (pos < data.size() && shift < 35) {
+        const quint8 b = static_cast<quint8>(data.at(pos++));
+        val |= static_cast<quint64>(b & 0x7Fu) << shift;
+        if ((b & 0x80u) == 0) {
+            if (val > 0xFFFFFFFFULL) return false;
+            out = static_cast<quint32>(val);
+            return true;
+        }
+        shift += 7;
+    }
+    return false;
+}
+
+QString fmtMb(qint64 bytes) {
+    if (bytes < 1024LL * 1024LL) {
+        return QStringLiteral("%1 KB").arg(qMax<qint64>(1, (bytes + 512) / 1024));
+    }
+    return QStringLiteral("%1 MB").arg(QString::number(static_cast<double>(bytes) / (1024.0 * 1024.0), 'f', 2));
+}
+} // namespace
+
+QVariantMap LanManager::assessWasmFit(const QString &filePath, qint64 simLinearBytes) const {
+    QVariantMap res;
+    res.insert(QStringLiteral("valid"), false);
+    res.insert(QStringLiteral("status"), QStringLiteral("invalid"));
+
+    QString cleanPath = filePath.trimmed();
+    if (cleanPath.startsWith(QStringLiteral("file://"))) {
+        cleanPath = QUrl(cleanPath).toLocalFile();
+    }
+    if (cleanPath.isEmpty()) {
+        res.insert(QStringLiteral("summary"), QStringLiteral("未选择 .wasm 文件"));
+        return res;
+    }
+
+    QFile f(cleanPath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        res.insert(QStringLiteral("summary"), QStringLiteral("无法读取文件"));
+        return res;
+    }
+    const QByteArray data = f.readAll();
+    if (data.size() < 8 ||
+        data.at(0) != 0x00 || data.at(1) != 'a' || data.at(2) != 's' || data.at(3) != 'm' ||
+        data.at(4) != 0x01 || data.at(5) != 0x00 || data.at(6) != 0x00 || data.at(7) != 0x00) {
+        res.insert(QStringLiteral("summary"), QStringLiteral("无效的 WebAssembly 二进制文件"));
+        return res;
+    }
+
+    quint32 minPages = 0;
+    quint32 maxPages = 0;
+    bool hasMem = false;
+    bool hasMax = false;
+    qint64 codeBytes = 0;
+    qint64 dataBytes = 0;
+
+    int pos = 8;
+    while (pos < data.size()) {
+        const quint8 secId = static_cast<quint8>(data.at(pos++));
+        quint32 secLen = 0;
+        if (!readUleb32(data, pos, secLen) || pos + static_cast<int>(secLen) > data.size()) {
+            break;
+        }
+        const int secEnd = pos + static_cast<int>(secLen);
+        if (secId == 5) { // Memory section
+            quint32 cnt = 0;
+            if (readUleb32(data, pos, cnt) && cnt >= 1 && pos < secEnd) {
+                const quint8 flags = static_cast<quint8>(data.at(pos++));
+                if (readUleb32(data, pos, minPages)) {
+                    hasMem = true;
+                    if (flags & 0x01u) {
+                        hasMax = readUleb32(data, pos, maxPages);
+                    }
+                }
+            }
+        } else if (secId == 10) {
+            codeBytes += secLen;
+        } else if (secId == 11) {
+            dataBytes += secLen;
+        }
+        pos = secEnd;
+    }
+
+    const qint64 fileBytes = data.size();
+    const qint64 compiledEstBytes = qMax<qint64>(32768, fileBytes * 65 / 100);
+    const qint64 staticLinearBytes = static_cast<qint64>(minPages) * 65536LL;
+    const qint64 staticPeakBytes = fileBytes + compiledEstBytes + staticLinearBytes;
+    const bool usedRuntimeSample = (simLinearBytes > 0);
+    const qint64 runtimePeakBytes = usedRuntimeSample ? (fileBytes + compiledEstBytes + simLinearBytes) : 0;
+    const qint64 estimatedPeakBytes = qMax(staticPeakBytes, runtimePeakBytes);
+
+    const qint64 livePsram = selectedPsramFree();
+    const bool hasLiveBudget = (livePsram > 0);
+    const qint64 devicePsramFree = hasLiveBudget ? livePsram : (7200LL * 1024LL);
+    const qint64 safeHeadroom = 1024LL * 1024LL; // TLS + LVGL + Wi-Fi headroom
+    const qint64 safeBudgetBytes = qMax<qint64>(0, devicePsramFree - safeHeadroom);
+
+    QString status = QStringLiteral("ok");
+    if (fileBytes > 3LL * 1024LL * 1024LL || estimatedPeakBytes > devicePsramFree) {
+        status = QStringLiteral("oom");
+    } else if (estimatedPeakBytes > safeBudgetBytes || (!usedRuntimeSample && fileBytes >= 512LL * 1024LL)) {
+        status = QStringLiteral("warn");
+    }
+
+    const QString basis = usedRuntimeSample ? QStringLiteral("桌面实测峰值") : QStringLiteral("静态下界预估");
+    const QString budgetNote = hasLiveBudget
+        ? QStringLiteral("设备可用 PSRAM %1").arg(fmtMb(devicePsramFree))
+        : QStringLiteral("参考 ESP32-S3 PSRAM %1").arg(fmtMb(devicePsramFree));
+
+    QString summary;
+    if (status == QStringLiteral("oom")) {
+        summary = QStringLiteral("OOM 预警：%1 需 %2 > %3")
+                      .arg(basis, fmtMb(estimatedPeakBytes), fmtMb(devicePsramFree));
+    } else if (status == QStringLiteral("warn") && !usedRuntimeSample && fileBytes >= 512LL * 1024LL &&
+               estimatedPeakBytes <= safeBudgetBytes) {
+        summary = QStringLiteral("待实测：%1 %2，文件较大建议先本地运行采样")
+                      .arg(basis, fmtMb(estimatedPeakBytes));
+    } else if (status == QStringLiteral("warn")) {
+        summary = QStringLiteral("余量偏紧：%1 需 %2（%3）")
+                      .arg(basis, fmtMb(estimatedPeakBytes), budgetNote);
+    } else {
+        summary = QStringLiteral("内存安全：%1 约 %2 / %3")
+                      .arg(basis, fmtMb(estimatedPeakBytes), fmtMb(devicePsramFree));
+    }
+
+    const qint64 effectiveLinear = qMax(staticLinearBytes, simLinearBytes);
+    QString detail = QStringLiteral(
+        "文件体积：%1（Code %2 / Data %3）\n"
+        "编译与元数据估算：约 %4\n"
+        "线性内存：初始 %5 页（%6）%7\n"
+        "预估总峰值（%8）：%9\n"
+        "目标板状态：%10（安全线约 %11，含 ~1 MB TLS/LVGL 余量）")
+        .arg(fmtMb(fileBytes),
+             fmtMb(codeBytes),
+             fmtMb(dataBytes),
+             fmtMb(compiledEstBytes),
+             hasMem ? QString::number(minPages) : QStringLiteral("0"),
+             fmtMb(staticLinearBytes),
+             usedRuntimeSample ? QStringLiteral(" → 桌面实测峰值 %1").arg(fmtMb(effectiveLinear)) : QString(),
+             basis,
+             fmtMb(estimatedPeakBytes),
+             budgetNote,
+             fmtMb(safeBudgetBytes));
+
+    if (!usedRuntimeSample && minPages >= 16) {
+        detail += QStringLiteral("\n提示：尚未在桌面模拟器运行采样，部分运行时（如标准 Go）启动后还会动态扩容数 MB 线性内存。");
+    }
+
+    res.insert(QStringLiteral("valid"), true);
+    res.insert(QStringLiteral("fileName"), QFileInfo(cleanPath).fileName());
+    res.insert(QStringLiteral("source"), usedRuntimeSample ? QStringLiteral("runtime") : QStringLiteral("static"));
+    res.insert(QStringLiteral("status"), status);
+    res.insert(QStringLiteral("fileBytes"), fileBytes);
+    res.insert(QStringLiteral("minPages"), static_cast<int>(minPages));
+    res.insert(QStringLiteral("maxPages"), hasMax ? static_cast<int>(maxPages) : -1);
+    res.insert(QStringLiteral("staticBytes"), staticPeakBytes);
+    res.insert(QStringLiteral("runtimeLinearBytes"), simLinearBytes);
+    res.insert(QStringLiteral("estimatedPeakBytes"), estimatedPeakBytes);
+    res.insert(QStringLiteral("devicePsramFree"), devicePsramFree);
+    res.insert(QStringLiteral("safeBudgetBytes"), safeBudgetBytes);
+    res.insert(QStringLiteral("hasLiveDeviceBudget"), hasLiveBudget);
+    res.insert(QStringLiteral("summary"), summary);
+    res.insert(QStringLiteral("detail"), detail);
+    return res;
 }

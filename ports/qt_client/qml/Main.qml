@@ -27,8 +27,8 @@ ApplicationWindow {
     readonly property color textPrimary: isDark ? "#FFFFFF" : "#1A1A1A"
     readonly property color textSecondary: isDark ? "#B3B3B3" : "#5F5F5F"
     readonly property color textTertiary: isDark ? "#888888" : "#8A8A8A"
-    readonly property color accentColor: isDark ? "#60CDFF" : "#0067C0"
-    readonly property color accentTint: isDark ? "#1E3A4A" : "#E6F2FA"
+    readonly property color accentColor: isDark ? "#479EF5" : "#0F6CBD"
+    readonly property color accentTint: isDark ? "#0F2B47" : "#EBF3FC"
     readonly property color statusGreen: isDark ? "#6CCB5F" : "#0F7B0F"
     readonly property color statusAmber: isDark ? "#FCE100" : "#9D5D00"
     readonly property color statusRed: isDark ? "#FF99A4" : "#C42B1C"
@@ -39,6 +39,39 @@ ApplicationWindow {
     property string consoleFilter: "ALL"
     property var logEntries: []
     property string consoleText: ""
+    property string pendingUploadPath: ""
+    property bool pendingUploadNavToLan: false
+    property var pendingUploadFit: ({})
+
+    readonly property string connectedWifiSsid: lanManager.selectedWifiSsid.length > 0
+                                                ? lanManager.selectedWifiSsid
+                                                : usbFlasher.deviceWifiSsid
+    readonly property bool connectedWifiAp: (connectedWifiSsid.length === 0) &&
+                                            (lanManager.selectedApMode || usbFlasher.deviceApMode)
+
+    readonly property var currentMemFit: {
+        var p = simPathField ? simPathField.text : ""
+        var sample = (simView && simView.hasRuntimeMemSample && simView.wasmPath === p) ? simView.peakLinearBytes : 0
+        return lanManager.assessWasmFit(p, sample)
+    }
+
+    function requestPushWasm(path, switchToLanTab) {
+        var sample = (simView && simView.hasRuntimeMemSample && simView.wasmPath === path) ? simView.peakLinearBytes : 0
+        var fit = lanManager.assessWasmFit(path, sample)
+        if (!fit.valid) {
+            appendLog("[lan] 跳过推送：" + (fit.summary || "无效的 .wasm 文件"))
+            return
+        }
+        if (fit.status === "oom" || fit.status === "warn") {
+            pendingUploadPath = path
+            pendingUploadNavToLan = switchToLanTab
+            pendingUploadFit = fit
+            oomGuardDialog.open()
+            return
+        }
+        lanManager.uploadWasm(path, "", true)
+        if (switchToLanTab) navIndex = 1
+    }
 
     property string selectedPort: {
         if (portCombo.currentIndex >= 0 && portCombo.currentIndex < usbFlasher.ports.length) {
@@ -48,13 +81,18 @@ ApplicationWindow {
     }
 
     function selectPreferredPort() {
-        if (usbFlasher.ports.length > 0 && portCombo.currentIndex < 0) {
-            for (var i = 0; i < usbFlasher.ports.length; ++i) {
-                if (usbFlasher.ports[i].isEsp) {
-                    portCombo.currentIndex = i
-                    return
-                }
+        if (usbFlasher.ports.length === 0) return
+        if (portCombo.currentIndex >= 0 && portCombo.currentIndex < usbFlasher.ports.length &&
+            usbFlasher.ports[portCombo.currentIndex].isEsp) {
+            return
+        }
+        for (var i = 0; i < usbFlasher.ports.length; ++i) {
+            if (usbFlasher.ports[i].isEsp) {
+                portCombo.currentIndex = i
+                return
             }
+        }
+        if (portCombo.currentIndex < 0) {
             portCombo.currentIndex = 0
         }
     }
@@ -130,6 +168,12 @@ ApplicationWindow {
     Connections {
         target: simView
         function onLogLine(line) { appendLog("[sim] " + line) }
+        function onStateChanged() {
+            if (simView.wasmPath.length > 0 && typeof simPathField !== "undefined" && simPathField &&
+                simPathField.text !== simView.wasmPath) {
+                simPathField.text = simView.wasmPath
+            }
+        }
     }
 
     // Reusable Fluent Card & Rounded Control components
@@ -226,7 +270,78 @@ ApplicationWindow {
         nameFilters: ["WebAssembly 模块 (*.wasm)", "所有文件 (*)"]
         onAccepted: {
             var p = selectedFile.toString().replace(/^file:\/\//, "")
-            lanManager.uploadWasm(p, "", true)
+            requestPushWasm(p, false)
+        }
+    }
+
+    Dialog {
+        id: oomGuardDialog
+        anchors.centerIn: parent
+        modal: true
+        width: 470
+        title: (pendingUploadFit.status === "oom")
+               ? "ESP32-S3 内存溢出 (OOM) 预警"
+               : "ESP32-S3 内存余量偏紧提示"
+        standardButtons: Dialog.NoButton
+
+        background: Rectangle {
+            radius: 14
+            color: cardBg
+            border.color: pendingUploadFit.status === "oom" ? statusRed : statusAmber
+            border.width: 1.5
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: warnHeadLbl.implicitHeight + 16
+                radius: 10
+                color: cardElevated
+                border.color: pendingUploadFit.status === "oom" ? statusRed : statusAmber
+                border.width: 1
+
+                Label {
+                    id: warnHeadLbl
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    text: pendingUploadFit.summary || ""
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                    color: pendingUploadFit.status === "oom" ? statusRed : statusAmber
+                    wrapMode: Text.WordWrap
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: (pendingUploadFit.fileName ? ("模块：" + pendingUploadFit.fileName + "\n") : "")
+                      + (pendingUploadFit.detail || "")
+                font.pixelSize: 12
+                lineHeight: 1.35
+                color: textPrimary
+                wrapMode: Text.WordWrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Item { Layout.fillWidth: true }
+                FluentBtn {
+                    text: "取消推送"
+                    highlighted: true
+                    onClicked: oomGuardDialog.close()
+                }
+                FluentBtn {
+                    text: "仍要强制推送"
+                    onClicked: {
+                        oomGuardDialog.close()
+                        lanManager.uploadWasm(pendingUploadPath, "", true)
+                        if (pendingUploadNavToLan) navIndex = 1
+                    }
+                }
+            }
         }
     }
 
@@ -254,10 +369,10 @@ ApplicationWindow {
                 // Navigation Items
                 Repeater {
                     model: [
-                        { title: "桌面模拟器", glyph: "\u25A3", sub: "LVGL9 实时调试" },
-                        { title: "局域网与 OTA", glyph: "\u25CE", sub: "节点发现与热切换" },
-                        { title: "USB 烧录配网", glyph: "\u2399", sub: "固件刷写与串口" },
-                        { title: "运行控制台", glyph: "\u2261", sub: "系统日志终端" }
+                        { title: "桌面模拟器", icon: "nav_sim", sub: "LVGL9 实时调试" },
+                        { title: "局域网与 OTA", icon: "nav_lan", sub: "节点发现与热切换" },
+                        { title: "USB 烧录配网", icon: "nav_usb", sub: "固件刷写与串口" },
+                        { title: "运行控制台", icon: "nav_console", sub: "系统日志终端" }
                     ]
 
                     delegate: Rectangle {
@@ -289,10 +404,16 @@ ApplicationWindow {
                             anchors.rightMargin: 10
                             spacing: 12
 
-                            Label {
-                                text: modelData.glyph
-                                font.pixelSize: 15
-                                color: active ? accentColor : textSecondary
+                            Image {
+                                readonly property string iconBase: modelData.icon + (active ? "_filled" : "")
+                                readonly property string iconHex: (active ? accentColor : textSecondary).toString().replace("#", "")
+                                source: "image://fluent/" + iconBase + "/" + iconHex
+                                sourceSize: Qt.size(40, 40)
+                                Layout.preferredWidth: 20
+                                Layout.preferredHeight: 20
+                                fillMode: Image.PreserveAspectFit
+                                smooth: true
+                                antialiasing: true
                             }
                             ColumnLayout {
                                 spacing: 0
@@ -376,20 +497,61 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                             }
                         }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Rectangle {
+                                width: 7; height: 7; radius: 4
+                                color: connectedWifiSsid.length > 0
+                                       ? statusGreen
+                                       : (connectedWifiAp ? statusAmber : textTertiary)
+                            }
+                            Label {
+                                text: connectedWifiSsid.length > 0
+                                      ? ("Wi-Fi: " + connectedWifiSsid)
+                                      : (connectedWifiAp ? "Wi-Fi: SoftAP" : "Wi-Fi: 未连接")
+                                font.pixelSize: 11
+                                color: textPrimary
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
                     }
                 }
 
-                // Fluent Theme Switcher
+                // Fluent Theme Switcher (Follow System + Manual Override)
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.leftMargin: 8
-                    Layout.rightMargin: 4
+                    Layout.leftMargin: 6
+                    Layout.rightMargin: 2
                     Layout.topMargin: 4
+                    spacing: 6
                     Label {
                         text: isDark ? "深色主题" : "浅色主题"
                         font.pixelSize: 12
                         color: textSecondary
                         Layout.fillWidth: true
+                    }
+                    Rectangle {
+                        radius: 6
+                        color: theme.followSystem ? accentTint : cardElevated
+                        border.color: theme.followSystem ? accentColor : cardStroke
+                        border.width: 1
+                        implicitWidth: autoLbl.implicitWidth + 12
+                        implicitHeight: 22
+                        Label {
+                            id: autoLbl
+                            anchors.centerIn: parent
+                            text: theme.followSystem ? "自动" : "跟随系统"
+                            font.pixelSize: 10
+                            color: theme.followSystem ? accentColor : textSecondary
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: theme.followSystem = true
+                        }
                     }
                     Switch {
                         checked: theme.darkMode
@@ -455,10 +617,7 @@ ApplicationWindow {
                             text: "推送当前程序到 ESP32"
                             enabled: !lanManager.busy && lanManager.selectedIp.length > 0 && simPathField.text.length > 0
                             highlighted: enabled
-                            onClicked: {
-                                lanManager.uploadWasm(simPathField.text, "", true)
-                                navIndex = 1
-                            }
+                            onClicked: requestPushWasm(simPathField.text, true)
                         }
                     }
 
@@ -631,6 +790,16 @@ ApplicationWindow {
                                     Repeater {
                                         model: [
                                             {
+                                                name: "TinyGo 实时天气（浅色）",
+                                                path: "zig-out/esp32s3/weather_tinygo.wasm",
+                                                desc: "TinyGo · ~101KB / ~679KB 内存 · esp_http"
+                                            },
+                                            {
+                                                name: "C 实时天气（浅色）",
+                                                path: "zig-out/esp32s3/weather_c.wasm",
+                                                desc: "精简 C · ~9KB · esp_http 联网获取实时天气"
+                                            },
+                                            {
                                                 name: "Rust 系统资源监视器",
                                                 path: "zig-out/esp32s3/sysmon_rust.wasm",
                                                 desc: "no_std Rust · 实时图表 / SRAM / PSRAM"
@@ -662,6 +831,8 @@ ApplicationWindow {
                                                         font.pixelSize: 12
                                                         font.weight: Font.DemiBold
                                                         color: textPrimary
+                                                        elide: Text.ElideRight
+                                                        Layout.fillWidth: true
                                                     }
                                                     Label {
                                                         text: modelData.desc
@@ -710,12 +881,39 @@ ApplicationWindow {
 
                                     Label {
                                         text: lanManager.selectedIp.length > 0
-                                              ? ("已选定节点：" + lanManager.selectedIp + ":" + lanManager.selectedPort)
+                                              ? ("已选定节点：" + lanManager.selectedIp + ":" + lanManager.selectedPort
+                                                 + (connectedWifiSsid.length > 0
+                                                    ? (" · Wi-Fi: " + connectedWifiSsid)
+                                                    : (connectedWifiAp ? " · SoftAP" : "")))
                                               : "尚未选定局域网中的 ESP32-S3 节点"
                                         font.pixelSize: 12
                                         color: lanManager.selectedIp.length > 0 ? accentColor : textSecondary
                                         wrapMode: Text.WordWrap
                                         Layout.fillWidth: true
+                                    }
+
+                                    Rectangle {
+                                        visible: currentMemFit.valid === true
+                                        Layout.fillWidth: true
+                                        implicitHeight: memFitLbl.implicitHeight + 12
+                                        radius: 8
+                                        color: cardElevated
+                                        border.color: currentMemFit.status === "oom"
+                                                      ? statusRed
+                                                      : (currentMemFit.status === "warn" ? statusAmber : cardStroke)
+                                        border.width: 1
+
+                                        Label {
+                                            id: memFitLbl
+                                            anchors.fill: parent
+                                            anchors.margins: 6
+                                            text: currentMemFit.summary || ""
+                                            font.pixelSize: 11
+                                            color: currentMemFit.status === "oom"
+                                                   ? statusRed
+                                                   : (currentMemFit.status === "warn" ? statusAmber : statusGreen)
+                                            wrapMode: Text.WordWrap
+                                        }
                                     }
 
                                     Item { Layout.fillHeight: true }
@@ -907,7 +1105,11 @@ ApplicationWindow {
                                             }
 
                                             Label {
-                                                text: modelData.ip + ":" + modelData.httpPort + " · " + modelData.activeApp
+                                                text: modelData.ip + ":" + modelData.httpPort
+                                                      + (modelData.wifiSsid && modelData.wifiSsid.length > 0
+                                                         ? (" · Wi-Fi " + modelData.wifiSsid)
+                                                         : (modelData.apMode ? " · SoftAP" : ""))
+                                                      + " · " + modelData.activeApp
                                                 font.pixelSize: 11
                                                 color: textPrimary
                                                 elide: Text.ElideRight
@@ -1239,6 +1441,15 @@ ApplicationWindow {
                                             color: textPrimary
                                             Layout.fillWidth: true
                                         }
+                                        StatusChip {
+                                            labelText: connectedWifiSsid.length > 0
+                                                       ? ("当前 Wi-Fi: " + connectedWifiSsid
+                                                          + (usbFlasher.deviceIp.length > 0 ? (" (" + usbFlasher.deviceIp + ")") : ""))
+                                                       : (connectedWifiAp ? "当前模式: SoftAP (192.168.4.1)" : "Wi-Fi 状态未知")
+                                            dotColor: connectedWifiSsid.length > 0
+                                                      ? statusGreen
+                                                      : (connectedWifiAp ? statusAmber : textTertiary)
+                                        }
                                         FluentBtn {
                                             text: "读取设备信息 (DEV_INFO)"
                                             enabled: usbFlasher.connected
@@ -1254,22 +1465,134 @@ ApplicationWindow {
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: 10
-                                        FluentInput {
-                                            id: wifiSsidField
+
+                                        ComboBox {
+                                            id: wifiSsidCombo
                                             Layout.fillWidth: true
-                                            placeholderText: "Wi-Fi SSID"
+                                            Layout.preferredWidth: 260
+                                            editable: true
+                                            model: usbFlasher.wifiNetworks
+                                            textRole: "ssid"
+
+                                            Component.onCompleted: {
+                                                if (usbFlasher.savedWifiSsid.length > 0 && editText.trim().length === 0) {
+                                                    editText = usbFlasher.savedWifiSsid
+                                                }
+                                            }
+
+                                            property bool selectedNeedsAuth: {
+                                                if (currentIndex >= 0 && currentIndex < usbFlasher.wifiNetworks.length) {
+                                                    var row = usbFlasher.wifiNetworks[currentIndex]
+                                                    if (row.ssid === editText) {
+                                                        return row.auth
+                                                    }
+                                                }
+                                                return true
+                                            }
+
+                                            delegate: ItemDelegate {
+                                                required property var modelData
+                                                required property int index
+                                                width: wifiSsidCombo.width
+                                                highlighted: wifiSsidCombo.highlightedIndex === index
+                                                contentItem: RowLayout {
+                                                    spacing: 8
+                                                    Label {
+                                                        text: modelData.ssid
+                                                        font.pixelSize: 12
+                                                        font.weight: wifiSsidCombo.currentIndex === index ? Font.DemiBold : Font.Normal
+                                                        color: textPrimary
+                                                        elide: Text.ElideRight
+                                                        Layout.fillWidth: true
+                                                    }
+                                                    Label {
+                                                        text: modelData.source === "ESP32"
+                                                              ? (modelData.rssi + " dBm · " + (modelData.auth ? "加密" : "开放"))
+                                                              : "本机已知"
+                                                        font.pixelSize: 10
+                                                        color: modelData.source === "ESP32"
+                                                               ? (modelData.rssi > -65 ? statusGreen : textSecondary)
+                                                               : textTertiary
+                                                    }
+                                                }
+                                            }
+
+                                            Connections {
+                                                target: usbFlasher
+                                                function onWifiNetworksChanged() {
+                                                    if (usbFlasher.wifiNetworks.length === 0) return
+                                                    var preferred = usbFlasher.savedWifiSsid
+                                                    if (preferred.length > 0) {
+                                                        for (var i = 0; i < usbFlasher.wifiNetworks.length; ++i) {
+                                                            if (usbFlasher.wifiNetworks[i].ssid === preferred) {
+                                                                wifiSsidCombo.currentIndex = i
+                                                                wifiSsidCombo.editText = preferred
+                                                                return
+                                                            }
+                                                        }
+                                                    }
+                                                    if (wifiSsidCombo.editText.trim().length === 0) {
+                                                        wifiSsidCombo.currentIndex = 0
+                                                        wifiSsidCombo.editText = usbFlasher.wifiNetworks[0].ssid
+                                                    }
+                                                }
+                                                function onSavedWifiChanged() {
+                                                    if (usbFlasher.savedWifiSsid.length > 0 && wifiSsidCombo.editText.trim().length === 0) {
+                                                        wifiSsidCombo.editText = usbFlasher.savedWifiSsid
+                                                    }
+                                                    if (usbFlasher.savedWifiPass.length > 0 && wifiPassField.text.length === 0) {
+                                                        wifiPassField.text = usbFlasher.savedWifiPass
+                                                    }
+                                                }
+                                            }
                                         }
+
+                                        FluentBtn {
+                                            text: usbFlasher.scanningWifi ? "扫描中..." : "扫描 Wi-Fi"
+                                            enabled: !usbFlasher.scanningWifi
+                                            onClicked: usbFlasher.scanWifi()
+                                        }
+
                                         FluentInput {
                                             id: wifiPassField
                                             Layout.fillWidth: true
+                                            Layout.preferredWidth: 180
                                             echoMode: TextInput.Password
-                                            placeholderText: "Wi-Fi 密码"
+                                            text: usbFlasher.savedWifiPass
+                                            placeholderText: wifiSsidCombo.selectedNeedsAuth ? "Wi-Fi 密码" : "开放网络（可留空）"
                                         }
+
                                         FluentBtn {
                                             text: "写入 Wi-Fi 并重连"
-                                            enabled: usbFlasher.connected && wifiSsidField.text.length > 0
+                                            enabled: usbFlasher.connected && wifiSsidCombo.editText.trim().length > 0
                                             highlighted: enabled
-                                            onClicked: usbFlasher.provisionWifi(wifiSsidField.text, wifiPassField.text)
+                                            onClicked: usbFlasher.provisionWifi(wifiSsidCombo.editText, wifiPassField.text)
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 10
+                                        CheckBox {
+                                            text: "重刷固件后若设备无 Wi-Fi 配置则自动恢复上次 Wi-Fi"
+                                            checked: usbFlasher.autoRestoreWifi
+                                            font.pixelSize: 11
+                                            onToggled: usbFlasher.autoRestoreWifi = checked
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Label {
+                                            visible: usbFlasher.savedWifiSsid.length > 0
+                                            text: "已记住: " + usbFlasher.savedWifiSsid
+                                            font.pixelSize: 11
+                                            color: textSecondary
+                                        }
+                                        FluentBtn {
+                                            visible: usbFlasher.savedWifiSsid.length > 0
+                                            text: "清除记忆"
+                                            onClicked: {
+                                                usbFlasher.clearSavedWifi()
+                                                wifiPassField.text = ""
+                                            }
                                         }
                                     }
 

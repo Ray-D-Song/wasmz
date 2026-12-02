@@ -15,6 +15,9 @@ class SimViewportItem : public QQuickPaintedItem {
     Q_PROPERTY(QString wasmPath READ wasmPath NOTIFY stateChanged)
     Q_PROPERTY(int eventsDispatched READ eventsDispatched NOTIFY statsChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
+    Q_PROPERTY(qint64 wasmFileBytes READ wasmFileBytes NOTIFY memStatsChanged)
+    Q_PROPERTY(qint64 peakLinearBytes READ peakLinearBytes NOTIFY memStatsChanged)
+    Q_PROPERTY(bool hasRuntimeMemSample READ hasRuntimeMemSample NOTIFY memStatsChanged)
 
 public:
     explicit SimViewportItem(QQuickItem *parent = nullptr);
@@ -24,6 +27,9 @@ public:
     QString wasmPath() const { return m_wasmPath; }
     int eventsDispatched() const { return m_eventsDispatched; }
     QString statusText() const { return m_statusText; }
+    qint64 wasmFileBytes() const { return m_wasmFileBytes; }
+    qint64 peakLinearBytes() const { return m_peakLinearBytes; }
+    bool hasRuntimeMemSample() const { return m_hasRuntimeMemSample; }
 
     Q_INVOKABLE bool loadAndStart(const QString &filePath);
     Q_INVOKABLE void stopSim();
@@ -35,6 +41,7 @@ public:
 signals:
     void stateChanged();
     void statsChanged();
+    void memStatsChanged();
     void logLine(const QString &line);
 
 protected:
@@ -67,4 +74,7 @@ private:
     QString m_wasmPath;
     int m_eventsDispatched = 0;
     QString m_statusText = QStringLiteral("Idle");
+    qint64 m_wasmFileBytes = 0;
+    qint64 m_peakLinearBytes = 0;
+    bool m_hasRuntimeMemSample = false;
 };

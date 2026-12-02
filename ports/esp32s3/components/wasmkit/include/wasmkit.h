@@ -47,6 +47,8 @@ extern "C" {
 #define WASMKIT_MAX_SPI_DEVS     6
 #define WASMKIT_MAX_UART_HANDLES 2
 #define WASMKIT_MAX_NVS_HANDLES  4
+#define WASMKIT_MAX_HTTP_HANDLES 8
+#define WASMKIT_HTTP_MAX_BODY    (64U * 1024U)
 
 /* ── Sandbox capability & pin policy ───────────────────────────────────── */
 
@@ -62,6 +64,7 @@ typedef struct {
     bool allow_uart;
     bool allow_nvs;
     bool allow_lvgl;
+    bool allow_http;
 } wasmkit_policy_t;
 
 /**
@@ -139,6 +142,13 @@ typedef struct {
 } wasmkit_nvs_slot_t;
 
 typedef struct {
+    bool in_use;
+    int status_code;
+    uint8_t *body;
+    size_t body_len;
+} wasmkit_http_slot_t;
+
+typedef struct {
     wasmkit_policy_t policy;
 
     /* WASI proc_exit tracking */
@@ -164,6 +174,7 @@ typedef struct {
     wasmkit_spi_dev_t spi_devs[WASMKIT_MAX_SPI_DEVS];
     wasmkit_uart_slot_t uarts[WASMKIT_MAX_UART_HANDLES];
     wasmkit_nvs_slot_t nvs[WASMKIT_MAX_NVS_HANDLES];
+    wasmkit_http_slot_t http[WASMKIT_MAX_HTTP_HANDLES];
 
     /* LVGL UI runtime context */
     wasmkit_lvgl_ctx_t lvgl;
@@ -194,6 +205,7 @@ wasmz_error_t *wasmkit_register_i2c(wasmz_linker_t *linker, wasmkit_ctx_t *ctx);
 wasmz_error_t *wasmkit_register_spi(wasmz_linker_t *linker, wasmkit_ctx_t *ctx);
 wasmz_error_t *wasmkit_register_uart(wasmz_linker_t *linker, wasmkit_ctx_t *ctx);
 wasmz_error_t *wasmkit_register_nvs(wasmz_linker_t *linker, wasmkit_ctx_t *ctx);
+wasmz_error_t *wasmkit_register_http(wasmz_linker_t *linker, wasmkit_ctx_t *ctx);
 
 #ifdef __cplusplus
 }

@@ -11,6 +11,7 @@ idf_component_register(
         "src/mod_spi.c"
         "src/mod_uart.c"
         "src/mod_nvs.c"
+        "src/mod_http.c"
         "src/mod_lvgl.c"
         "src/lvgl_port_esp32s3.c"
         "src/net_ota.c"
@@ -24,6 +25,8 @@ idf_component_register(
         esp_netif
         esp_event
         esp_http_server
+        esp_http_client
+        mbedtls
         spiffs
         lwip
         esp_timer

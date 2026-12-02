@@ -95,7 +95,7 @@ static uint8_t *load_app_bytes(const char *app_name, size_t *out_len, bool *out_
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (sz <= 8 || sz > 512 * 1024) {
+    if (sz <= 8 || sz > 3 * 1024 * 1024) {
         fclose(f);
         return NULL;
     }
@@ -226,7 +226,10 @@ static void run_single_app(lv_display_t *disp, const char *app_name, int32_t max
         }
     } else {
         wasmz_val_t init_res = wasmz_val_i32(0);
-        err = wasmz_instance_call(inst, "on_init", NULL, 0, &init_res, 1);
+        err = wasmz_instance_initialize(inst);
+        if (!err) {
+            err = wasmz_instance_call(inst, "on_init", NULL, 0, &init_res, 1);
+        }
         if (err || init_res.of.i32 != 0) {
             char ebuf[128];
             if (err) {

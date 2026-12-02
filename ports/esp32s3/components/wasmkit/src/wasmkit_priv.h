@@ -62,5 +62,6 @@ void wasmkit_i2c_cleanup(wasmkit_ctx_t *ctx);
 void wasmkit_spi_cleanup(wasmkit_ctx_t *ctx);
 void wasmkit_uart_cleanup(wasmkit_ctx_t *ctx);
 void wasmkit_nvs_cleanup(wasmkit_ctx_t *ctx);
+void wasmkit_http_cleanup(wasmkit_ctx_t *ctx);
 
 #endif /* WASMKIT_PRIV_H */

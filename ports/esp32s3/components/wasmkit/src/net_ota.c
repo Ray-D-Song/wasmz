@@ -33,7 +33,7 @@ static const char *TAG = "wasmkit_net";
 static const char *NVS_NS = "wasmz_cfg";
 static const char *SPIFFS_MOUNT = "/wasm";
 
-#define MAX_WASM_UPLOAD_BYTES (512U * 1024U)
+#define MAX_WASM_UPLOAD_BYTES (3U * 1024U * 1024U)
 #define LOG_RING_BYTES        4096U
 
 static wasmkit_net_hooks_t s_hooks;
@@ -51,6 +51,7 @@ static char s_api_token[65] = {0};
 static char s_device_id[32] = {0};
 static char s_ip_str[32] = "0.0.0.0";
 static bool s_is_ap_mode = false;
+static bool s_sta_connect_wanted = false;
 static int s_sta_retries = 0;
 
 static SemaphoreHandle_t s_log_mux = NULL;
@@ -275,21 +276,29 @@ static void build_info_json(char *buf, size_t cap)
         st.psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
         st.uptime_s = esp_timer_get_time() / 1000000LL;
     }
-    char esc_name[64], esc_app[64], esc_err[256];
+    char esc_name[64], esc_app[64], esc_err[256], esc_ssid[72], esc_cfg_ssid[72];
     json_escape(s_dev_name, esc_name, sizeof(esc_name));
     json_escape(st.active_app, esc_app, sizeof(esc_app));
     json_escape(st.last_error, esc_err, sizeof(esc_err));
 
     char ip[32];
     wasmkit_net_get_ip(ip, sizeof(ip));
+    bool sta_linked = (!s_is_ap_mode && s_wifi_ssid[0] != '\0' &&
+                       strcmp(ip, "0.0.0.0") != 0 && strcmp(ip, "offline") != 0 &&
+                       strcmp(ip, "qemu-offline") != 0);
+    json_escape(sta_linked ? s_wifi_ssid : "", esc_ssid, sizeof(esc_ssid));
+    json_escape(s_wifi_ssid, esc_cfg_ssid, sizeof(esc_cfg_ssid));
+
     snprintf(buf, cap,
              "{\"proto\":\"wasmz-runtime/1\",\"id\":\"%s\",\"name\":\"%s\","
              "\"chip\":\"esp32s3\",\"ip\":\"%s\",\"ap_mode\":%s,"
+             "\"wifi_ssid\":\"%s\",\"configured_ssid\":\"%s\","
              "\"http_port\":%d,\"auth_required\":%s,"
              "\"active_app\":\"%s\",\"running\":%s,"
              "\"heap_free\":%zu,\"psram_free\":%zu,\"uptime_s\":%lld,"
              "\"last_error\":\"%s\",\"runtime_ver\":\"0.2.0\"}",
              s_device_id, esc_name, ip, s_is_ap_mode ? "true" : "false",
+             esc_ssid, esc_cfg_ssid,
              WASMKIT_NET_HTTP_PORT, is_auth_required() ? "true" : "false",
              esc_app, st.app_running ? "true" : "false",
              st.heap_free, st.psram_free, (long long)st.uptime_s, esc_err);
@@ -309,7 +318,7 @@ static bool url_query_param(httpd_req_t *req, const char *key, char *out, size_t
 
 static esp_err_t http_get_info(httpd_req_t *req)
 {
-    char buf[768];
+    char buf[896];
     build_info_json(buf, sizeof(buf));
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, buf);
@@ -360,6 +369,16 @@ static esp_err_t http_get_apps(httpd_req_t *req)
     return res;
 }
 
+static esp_err_t send_upload_err(httpd_req_t *req, const char *status, const char *err_msg)
+{
+    char esc[192], body[256];
+    json_escape(err_msg, esc, sizeof(esc));
+    snprintf(body, sizeof(body), "{\"ok\":false,\"error\":\"%s\"}", esc);
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, body);
+}
+
 static esp_err_t http_post_upload(httpd_req_t *req)
 {
     if (!check_http_auth(req)) return ESP_OK;
@@ -370,48 +389,8 @@ static esp_err_t http_post_upload(httpd_req_t *req)
     url_query_param(req, "activate", act_str, sizeof(act_str));
 
     if (!valid_spiffs_app_name(name) || req->content_len <= 8 || req->content_len > (int)MAX_WASM_UPLOAD_BYTES) {
-        httpd_resp_set_status(req, "400 Bad Request");
-        httpd_resp_set_type(req, "application/json");
-        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"invalid name or size (must be .wasm <= 512KB)\"}");
-    }
-
-    uint8_t *buf = (uint8_t *)malloc((size_t)req->content_len);
-    if (!buf) {
-        httpd_resp_send_500(req);
-        return ESP_OK;
-    }
-
-    size_t recvd = 0;
-    while (recvd < (size_t)req->content_len) {
-        int r = httpd_req_recv(req, (char *)(buf + recvd), (size_t)req->content_len - recvd);
-        if (r <= 0) {
-            if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
-            free(buf);
-            httpd_resp_set_status(req, "408 Request Timeout");
-            return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"recv failed\"}");
-        }
-        recvd += (size_t)r;
-    }
-
-    static const uint8_t wasm_magic[4] = {0x00, 'a', 's', 'm'};
-    if (memcmp(buf, wasm_magic, 4) != 0) {
-        free(buf);
-        httpd_resp_set_status(req, "400 Bad Request");
-        httpd_resp_set_type(req, "application/json");
-        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"invalid wasm magic\"}");
-    }
-
-    if (s_hooks.validate_wasm) {
-        char verr[128] = {0};
-        if (!s_hooks.validate_wasm(buf, recvd, verr, sizeof(verr))) {
-            free(buf);
-            char esc[256], body[320];
-            json_escape(verr, esc, sizeof(esc));
-            snprintf(body, sizeof(body), "{\"ok\":false,\"error\":\"compile check failed: %s\"}", esc);
-            httpd_resp_set_status(req, "400 Bad Request");
-            httpd_resp_set_type(req, "application/json");
-            return httpd_resp_sendstr(req, body);
-        }
+        ESP_LOGW(TAG, "OTA upload rejected: name='%s' len=%d", name, req->content_len);
+        return send_upload_err(req, "400 Bad Request", "invalid name or size (must be .wasm <= 3MB)");
     }
 
     char tmp_path[64], final_path[64];
@@ -419,26 +398,93 @@ static esp_err_t http_post_upload(httpd_req_t *req)
     snprintf(final_path, sizeof(final_path), "%s/%s", SPIFFS_MOUNT, name);
     unlink(tmp_path);
 
+    size_t total_spiffs = 0, used_spiffs = 0;
+    if (esp_spiffs_info("wasm_store", &total_spiffs, &used_spiffs) == ESP_OK) {
+        size_t free_spiffs = (total_spiffs > used_spiffs) ? (total_spiffs - used_spiffs) : 0;
+        size_t need = (size_t)req->content_len + 16384U;
+        if (free_spiffs < need) {
+            struct stat old_st;
+            if (stat(final_path, &old_st) == 0 && free_spiffs + (size_t)old_st.st_size >= need) {
+                unlink(final_path);
+            } else {
+                ESP_LOGW(TAG, "OTA upload out of SPIFFS space: free=%zu need=%zu", free_spiffs, need);
+                return send_upload_err(req, "507 Insufficient Storage", "spiffs storage full");
+            }
+        }
+    }
+
+    static const size_t CHUNK_SZ = 8192U;
+    uint8_t *chunk = (uint8_t *)malloc(CHUNK_SZ);
+    if (!chunk) {
+        ESP_LOGE(TAG, "OTA upload chunk malloc failed");
+        return send_upload_err(req, "500 Internal Server Error", "out of memory");
+    }
+
     FILE *f = fopen(tmp_path, "wb");
     if (!f) {
-        free(buf);
-        httpd_resp_send_500(req);
-        return ESP_OK;
+        int saved_err = errno;
+        free(chunk);
+        ESP_LOGE(TAG, "OTA fopen(%s) failed: errno=%d", tmp_path, saved_err);
+        return send_upload_err(req, "500 Internal Server Error", "spiffs open failed");
     }
-    size_t written = fwrite(buf, 1, recvd, f);
-    fclose(f);
-    free(buf);
 
-    if (written != recvd) {
-        unlink(tmp_path);
-        httpd_resp_send_500(req);
-        return ESP_OK;
+    ESP_LOGI(TAG, "OTA upload start: %s (%d bytes)", name, req->content_len);
+    size_t recvd = 0;
+    uint8_t hdr8[8] = {0};
+    bool hdr_checked = false;
+
+    while (recvd < (size_t)req->content_len) {
+        size_t rem = (size_t)req->content_len - recvd;
+        size_t to_read = (rem > CHUNK_SZ) ? CHUNK_SZ : rem;
+        int r = httpd_req_recv(req, (char *)chunk, to_read);
+        if (r <= 0) {
+            if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+            fclose(f);
+            unlink(tmp_path);
+            free(chunk);
+            ESP_LOGE(TAG, "OTA recv failed at %zu/%d (r=%d)", recvd, req->content_len, r);
+            return send_upload_err(req, "408 Request Timeout", "recv failed");
+        }
+
+        for (int i = 0; i < r && recvd + (size_t)i < 8U; i++) {
+            hdr8[recvd + (size_t)i] = chunk[i];
+        }
+        recvd += (size_t)r;
+
+        if (!hdr_checked && recvd >= 8U) {
+            static const uint8_t wasm_hdr[8] = {0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00};
+            if (memcmp(hdr8, wasm_hdr, 8) != 0) {
+                fclose(f);
+                unlink(tmp_path);
+                free(chunk);
+                ESP_LOGW(TAG, "OTA upload rejected: invalid wasm magic/version");
+                return send_upload_err(req, "400 Bad Request", "invalid wasm header");
+            }
+            hdr_checked = true;
+        }
+
+        if (fwrite(chunk, 1, (size_t)r, f) != (size_t)r) {
+            int saved_err = errno;
+            fclose(f);
+            unlink(tmp_path);
+            free(chunk);
+            ESP_LOGE(TAG, "OTA spiffs write failed at %zu bytes: errno=%d", recvd, saved_err);
+            return send_upload_err(req, "500 Internal Server Error", "spiffs write failed");
+        }
+        if ((recvd & 0xFFFFU) < CHUNK_SZ) {
+            vTaskDelay(1);
+        }
     }
+
+    fclose(f);
+    free(chunk);
+
     unlink(final_path);
     if (rename(tmp_path, final_path) != 0) {
+        int saved_err = errno;
         unlink(tmp_path);
-        httpd_resp_send_500(req);
-        return ESP_OK;
+        ESP_LOGE(TAG, "OTA rename(%s -> %s) failed: errno=%d", tmp_path, final_path, saved_err);
+        return send_upload_err(req, "500 Internal Server Error", "spiffs rename failed");
     }
 
     bool activate = (act_str[0] != '0');
@@ -447,6 +493,7 @@ static esp_err_t http_post_upload(httpd_req_t *req)
         if (s_hooks.request_switch) s_hooks.request_switch(name);
     }
 
+    ESP_LOGI(TAG, "OTA upload complete: %s (%zu bytes, activate=%d)", name, recvd, activate ? 1 : 0);
     char ok_body[160];
     snprintf(ok_body, sizeof(ok_body),
              "{\"ok\":true,\"name\":\"%s\",\"size\":%zu,\"activated\":%s}",
@@ -536,7 +583,10 @@ static void start_http_server(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = WASMKIT_NET_HTTP_PORT;
     cfg.max_uri_handlers = 10;
-    cfg.stack_size = 8192;
+    cfg.stack_size = 12288;
+    cfg.recv_wait_timeout = 30;
+    cfg.send_wait_timeout = 30;
+    cfg.lru_purge_enable = true;
 
     httpd_handle_t srv = NULL;
     if (httpd_start(&srv, &cfg) != ESP_OK) {
@@ -607,7 +657,7 @@ static void udp_discovery_task(void *arg)
 
     int64_t last_beacon_us = 0;
     char rx[128];
-    char payload[768];
+    char payload[896];
 
     for (;;) {
         struct sockaddr_in peer;
@@ -647,8 +697,9 @@ static void start_softap(void)
     ap_cfg.ap.max_connection = 4;
     ap_cfg.ap.authmode = WIFI_AUTH_OPEN;
 
+    s_sta_connect_wanted = false;
     esp_wifi_stop();
-    esp_wifi_set_mode(WIFI_MODE_AP);
+    esp_wifi_set_mode(WIFI_MODE_APSTA);
     esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
     esp_wifi_start();
 
@@ -664,13 +715,15 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
 {
     (void)arg;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        s_sta_retries = 0;
-        esp_wifi_connect();
+        if (s_sta_connect_wanted) {
+            s_sta_retries = 0;
+            esp_wifi_connect();
+        }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        if (s_sta_retries < 5) {
+        if (s_sta_connect_wanted && s_sta_retries < 5) {
             s_sta_retries++;
             esp_wifi_connect();
-        } else {
+        } else if (s_sta_connect_wanted) {
             xEventGroupSetBits(s_wifi_ev, WIFI_FAILED_BIT);
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
@@ -715,10 +768,12 @@ static void connect_wifi_or_ap(void)
     strncpy((char *)sta_cfg.sta.password, s_wifi_pass, sizeof(sta_cfg.sta.password));
     sta_cfg.sta.threshold.authmode = (s_wifi_pass[0] == '\0') ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
 
+    s_sta_connect_wanted = true;
     esp_wifi_stop();
     esp_wifi_set_mode(WIFI_MODE_STA);
     esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
     esp_wifi_start();
+    esp_wifi_set_ps(WIFI_PS_NONE);
 
     EventBits_t bits = xEventGroupWaitBits(s_wifi_ev, WIFI_CONNECTED_BIT | WIFI_FAILED_BIT,
                                            pdFALSE, pdFALSE, pdMS_TO_TICKS(10000));
@@ -726,6 +781,79 @@ static void connect_wifi_or_ap(void)
         ESP_LOGW(TAG, "STA connect timeout for '%s', falling back to SoftAP", s_wifi_ssid);
         start_softap();
     }
+}
+
+static void handle_wifi_scan(void)
+{
+    if (!s_wifi_started || wasmkit_is_qemu()) {
+        printf("CONSOLE_OK WIFI_SCAN []\n");
+        return;
+    }
+
+    wifi_mode_t cur_mode = WIFI_MODE_NULL;
+    if (esp_wifi_get_mode(&cur_mode) == ESP_OK && cur_mode == WIFI_MODE_AP) {
+        esp_wifi_set_mode(WIFI_MODE_APSTA);
+    }
+
+    wifi_scan_config_t sc = {
+        .ssid = NULL,
+        .bssid = NULL,
+        .channel = 0,
+        .show_hidden = false,
+        .scan_type = WIFI_SCAN_TYPE_ACTIVE,
+    };
+
+    esp_err_t err = esp_wifi_scan_start(&sc, true);
+    if (err == ESP_ERR_WIFI_STATE) {
+        esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(100));
+        err = esp_wifi_scan_start(&sc, true);
+        if (s_sta_connect_wanted) {
+            esp_wifi_connect();
+        }
+    }
+    if (err != ESP_OK) {
+        printf("CONSOLE_ERR WIFI_SCAN %s\n", esp_err_to_name(err));
+        return;
+    }
+
+    uint16_t max_aps = 16;
+    wifi_ap_record_t *recs = (wifi_ap_record_t *)calloc(max_aps, sizeof(wifi_ap_record_t));
+    if (!recs) {
+        printf("CONSOLE_ERR WIFI_SCAN oom\n");
+        return;
+    }
+    uint16_t found = max_aps;
+    if (esp_wifi_scan_get_ap_records(&found, recs) != ESP_OK) {
+        free(recs);
+        printf("CONSOLE_ERR WIFI_SCAN get_records\n");
+        return;
+    }
+
+    printf("CONSOLE_OK WIFI_SCAN [");
+    bool first = true;
+    for (uint16_t i = 0; i < found; i++) {
+        const char *ssid = (const char *)recs[i].ssid;
+        if (ssid[0] == '\0') continue;
+
+        bool dup = false;
+        for (uint16_t j = 0; j < i; j++) {
+            if (strcmp((const char *)recs[j].ssid, ssid) == 0) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) continue;
+
+        char essid[80];
+        json_escape(ssid, essid, sizeof(essid));
+        bool auth = (recs[i].authmode != WIFI_AUTH_OPEN);
+        printf("%s{\"ssid\":\"%s\",\"rssi\":%d,\"auth\":%s}",
+               first ? "" : ",", essid, (int)recs[i].rssi, auth ? "true" : "false");
+        first = false;
+    }
+    printf("]\n");
+    free(recs);
 }
 
 /* ── Serial Provisioning Console Task ── */
@@ -769,6 +897,8 @@ static void handle_console_line(char *line)
         char ip[32];
         wasmkit_net_get_ip(ip, sizeof(ip));
         printf("CONSOLE_OK WIFI_STATUS ip=%s ap=%d\n", ip, s_is_ap_mode ? 1 : 0);
+    } else if (strcmp(argv[0], "WIFI_SCAN") == 0) {
+        handle_wifi_scan();
     } else if (strcmp(argv[0], "WIFI_CLEAR") == 0) {
         s_wifi_ssid[0] = '\0';
         s_wifi_pass[0] = '\0';
@@ -789,7 +919,7 @@ static void handle_console_line(char *line)
         nvs_write_str("dev_name", s_dev_name);
         printf("CONSOLE_OK NAME_SET name=%s\n", s_dev_name);
     } else if (strcmp(argv[0], "DEV_INFO") == 0 || strcmp(argv[0], "WIFI_STATUS") == 0) {
-        char json[768];
+        char json[896];
         build_info_json(json, sizeof(json));
         printf("CONSOLE_INFO %s\n", json);
     } else if (strcmp(argv[0], "APP_SWITCH") == 0 && argc >= 2) {

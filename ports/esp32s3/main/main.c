@@ -640,6 +640,18 @@ static void run_verification_suite(void)
     printf("[10/10] Running SPIFFS /wasm store + hot-swap supervisor test...\n");
     CHECK(wasm_supervisor_test_spiffs_hotswap(disp), "SPIFFS hot-swap test should pass");
 
+    printf("[11/11] Checking esp_http host registration + policy gating...\n");
+    {
+        wasmz_linker_t *hl = wasmz_linker_new();
+        wasmkit_ctx_t hctx;
+        wasmkit_policy_t hpol = wasmkit_policy_default_esp32s3();
+        CHECK(hpol.allow_http == true, "allow_http default true");
+        wasmkit_ctx_init(&hctx, &hpol);
+        CHECK(!check_ok(wasmkit_register_all(hl, &hctx), "register_all with esp_http"), "register_all with esp_http");
+        wasmkit_ctx_cleanup(&hctx);
+        wasmz_linker_delete(hl);
+    }
+
     printf("Heap after : internal_free=%zu (min=%zu), spiram_free=%zu (min=%zu)\n",
            heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
            heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),

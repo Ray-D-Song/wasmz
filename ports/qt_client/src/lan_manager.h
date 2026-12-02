@@ -16,6 +16,9 @@ class LanManager : public QObject {
     Q_PROPERTY(QString remoteLogs READ remoteLogs NOTIFY remoteLogsChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged)
+    Q_PROPERTY(qint64 selectedPsramFree READ selectedPsramFree NOTIFY selectedDeviceStatsChanged)
+    Q_PROPERTY(QString selectedWifiSsid READ selectedWifiSsid NOTIFY selectedDeviceStatsChanged)
+    Q_PROPERTY(bool selectedApMode READ selectedApMode NOTIFY selectedDeviceStatsChanged)
 
 public:
     explicit LanManager(QObject *parent = nullptr);
@@ -29,6 +32,9 @@ public:
     QString remoteLogs() const { return m_remoteLogs; }
     bool busy() const { return m_busy; }
     QString statusText() const { return m_statusText; }
+    qint64 selectedPsramFree() const;
+    QString selectedWifiSsid() const;
+    bool selectedApMode() const;
 
     void setSelectedIp(const QString &ip);
     void setSelectedPort(int port);
@@ -44,12 +50,16 @@ public:
     Q_INVOKABLE void stopApp();
     Q_INVOKABLE void fetchLogs();
 
+    // Pre-push ESP32-S3 PSRAM budget assessment (static header + optional simulator sample).
+    Q_INVOKABLE QVariantMap assessWasmFit(const QString &filePath, qint64 simLinearBytes = 0) const;
+
     // Also exposed for automated self-testing of discovery JSON parsing.
     Q_INVOKABLE bool ingestBeaconJson(const QByteArray &json, const QString &senderIp = QString());
 
 signals:
     void devicesChanged();
     void selectedChanged();
+    void selectedDeviceStatsChanged();
     void remoteAppsChanged();
     void remoteLogsChanged();
     void busyChanged();

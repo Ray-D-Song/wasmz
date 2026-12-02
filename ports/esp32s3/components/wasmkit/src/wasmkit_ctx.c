@@ -37,6 +37,7 @@ wasmkit_policy_t wasmkit_policy_default_esp32s3(void)
         .allow_uart = true,
         .allow_nvs = true,
         .allow_lvgl = true,
+        .allow_http = true,
     };
     return pol;
 }
@@ -61,6 +62,7 @@ void wasmkit_ctx_cleanup(wasmkit_ctx_t *ctx)
         return;
     }
     wasmkit_lvgl_ctx_cleanup(&ctx->lvgl);
+    wasmkit_http_cleanup(ctx);
     wasmkit_nvs_cleanup(ctx);
     wasmkit_uart_cleanup(ctx);
     wasmkit_spi_cleanup(ctx);
@@ -95,6 +97,7 @@ wasmz_error_t *wasmkit_register_all(wasmz_linker_t *linker, wasmkit_ctx_t *ctx)
     if (ctx->policy.allow_spi  && (err = wasmkit_register_spi(linker, ctx)) != NULL) return err;
     if (ctx->policy.allow_uart && (err = wasmkit_register_uart(linker, ctx)) != NULL) return err;
     if (ctx->policy.allow_nvs  && (err = wasmkit_register_nvs(linker, ctx)) != NULL) return err;
+    if (ctx->policy.allow_http && (err = wasmkit_register_http(linker, ctx)) != NULL) return err;
     if (ctx->policy.allow_lvgl && (err = wasmkit_register_lvgl(linker, &ctx->lvgl)) != NULL) return err;
     return NULL;
 }

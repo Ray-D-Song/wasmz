@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSerialPortInfo>
+#include <QSettings>
 #include <QStandardPaths>
 
 namespace {
@@ -22,6 +23,11 @@ QString escapeConsoleArg(QString s) {
 UsbFlasher::UsbFlasher(QObject *parent)
     : QObject(parent)
     , m_defaultBundleDir(findDefaultBundleDir()) {
+    QSettings cfg;
+    m_savedWifiSsid = cfg.value(QStringLiteral("wifi/lastSsid")).toString();
+    m_savedWifiPass = cfg.value(QStringLiteral("wifi/lastPass")).toString();
+    m_autoRestoreWifi = cfg.value(QStringLiteral("wifi/autoRestore"), true).toBool();
+
     m_proc.setProcessChannelMode(QProcess::MergedChannels);
     connect(&m_serial, &QSerialPort::readyRead, this, &UsbFlasher::onSerialReadyRead);
     connect(&m_serial, &QSerialPort::errorOccurred, this, [this](QSerialPort::SerialPortError err) {
@@ -36,6 +42,16 @@ UsbFlasher::UsbFlasher(QObject *parent)
     connect(&m_refreshTimer, &QTimer::timeout, this, &UsbFlasher::refreshPorts);
     m_refreshTimer.start(3000);
     refreshPorts();
+
+    m_wifiScanTimeout.setSingleShot(true);
+    connect(&m_wifiScanTimeout, &QTimer::timeout, this, [this]() {
+        if (m_scanningWifi) {
+            setScanningWifi(false);
+            emit logLine(QStringLiteral("[usb] WIFI_SCAN timeout"));
+            loadHostWifiFallback();
+        }
+    });
+    QTimer::singleShot(150, this, &UsbFlasher::loadHostWifiFallback);
 }
 
 UsbFlasher::~UsbFlasher() {
@@ -211,7 +227,8 @@ void UsbFlasher::flashBundle(const QString &portName, const QString &bundleDir) 
         esptoolArgs << seg.first << fullPath;
     }
 
-    m_reopenAfterFlash = m_serial.isOpen() && (m_activePort == portName);
+    m_reopenAfterFlash = true;
+    m_pendingWifiRestore = m_autoRestoreWifi && !m_savedWifiSsid.isEmpty();
     if (m_serial.isOpen()) {
         closeMonitor();
     }
@@ -270,7 +287,100 @@ bool UsbFlasher::openMonitor(const QString &portName, int baud) {
     emit serialStateChanged();
 
     sendSerialCommand(QStringLiteral("DEV_INFO"));
+    QTimer::singleShot(350, this, &UsbFlasher::scanWifi);
+    QTimer::singleShot(2500, this, [this]() {
+        if (m_serial.isOpen() && m_deviceWifiSsid.isEmpty() && !m_deviceApMode) {
+            sendSerialCommand(QStringLiteral("DEV_INFO"));
+        }
+    });
     return true;
+}
+
+void UsbFlasher::scanWifi() {
+    if (m_serial.isOpen()) {
+        setScanningWifi(true);
+        m_wifiScanTimeout.start(6500);
+        emit logLine(QStringLiteral("[usb] scanning 2.4GHz Wi-Fi via ESP32..."));
+        sendSerialCommand(QStringLiteral("WIFI_SCAN"));
+    } else {
+        loadHostWifiFallback();
+        emit logLine(QStringLiteral("[usb] serial closed; loaded host known Wi-Fi list"));
+    }
+}
+
+void UsbFlasher::loadHostWifiFallback() {
+#ifdef Q_OS_MACOS
+    const QString netsetup = QStandardPaths::findExecutable(QStringLiteral("networksetup"));
+    if (netsetup.isEmpty()) return;
+
+    auto *p = new QProcess(this);
+    connect(p, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this, p](int, QProcess::ExitStatus) {
+        p->deleteLater();
+        if (!m_wifiNetworks.isEmpty()) return;
+
+        const QString out = QString::fromUtf8(p->readAllStandardOutput());
+        const QStringList lines = out.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        QVariantList next;
+        for (int i = 0; i < lines.size() && next.size() < 20; ++i) {
+            const QString s = lines[i].trimmed();
+            if (s.isEmpty() || s.startsWith(QStringLiteral("Preferred networks")) || s.startsWith(QStringLiteral("There are no"))) {
+                continue;
+            }
+            QVariantMap row;
+            row.insert(QStringLiteral("ssid"), s);
+            row.insert(QStringLiteral("rssi"), 0);
+            row.insert(QStringLiteral("auth"), true);
+            row.insert(QStringLiteral("source"), QStringLiteral("macOS"));
+            next.append(row);
+        }
+        if (!next.isEmpty()) {
+            m_wifiNetworks = next;
+            emit wifiNetworksChanged();
+        }
+    });
+    p->start(netsetup, {QStringLiteral("-listpreferredwirelessnetworks"), QStringLiteral("en0")});
+#endif
+}
+
+bool UsbFlasher::ingestWifiScanLine(const QString &line) {
+    static const QString prefix = QStringLiteral("CONSOLE_OK WIFI_SCAN ");
+    if (!line.startsWith(prefix)) {
+        return false;
+    }
+    m_wifiScanTimeout.stop();
+    setScanningWifi(false);
+
+    const QByteArray jsonBytes = line.mid(prefix.size()).trimmed().toUtf8();
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
+    if (!doc.isArray()) {
+        return false;
+    }
+
+    const QJsonArray arr = doc.array();
+    QVariantList next;
+    for (const QJsonValue &v : arr) {
+        const QJsonObject o = v.toObject();
+        const QString ssid = o.value(QStringLiteral("ssid")).toString();
+        if (ssid.isEmpty()) continue;
+        QVariantMap row;
+        row.insert(QStringLiteral("ssid"), ssid);
+        row.insert(QStringLiteral("rssi"), o.value(QStringLiteral("rssi")).toInt(-70));
+        row.insert(QStringLiteral("auth"), o.value(QStringLiteral("auth")).toBool(true));
+        row.insert(QStringLiteral("source"), QStringLiteral("ESP32"));
+        next.append(row);
+    }
+
+    m_wifiNetworks = next;
+    emit wifiNetworksChanged();
+    emit logLine(QStringLiteral("[usb] ESP32 found %1 2.4GHz Wi-Fi network(s)").arg(next.size()));
+    return true;
+}
+
+void UsbFlasher::setScanningWifi(bool scanning) {
+    if (m_scanningWifi != scanning) {
+        m_scanningWifi = scanning;
+        emit wifiScanStateChanged();
+    }
 }
 
 void UsbFlasher::closeMonitor() {
@@ -295,13 +405,81 @@ void UsbFlasher::sendSerialCommand(const QString &cmd) {
     m_serial.flush();
 }
 
+void UsbFlasher::setAutoRestoreWifi(bool enabled) {
+    if (m_autoRestoreWifi != enabled) {
+        m_autoRestoreWifi = enabled;
+        QSettings cfg;
+        cfg.setValue(QStringLiteral("wifi/autoRestore"), enabled);
+        emit savedWifiChanged();
+    }
+}
+
+void UsbFlasher::clearSavedWifi() {
+    m_savedWifiSsid.clear();
+    m_savedWifiPass.clear();
+    m_pendingWifiRestore = false;
+    QSettings cfg;
+    cfg.remove(QStringLiteral("wifi/lastSsid"));
+    cfg.remove(QStringLiteral("wifi/lastPass"));
+    emit savedWifiChanged();
+    emit logLine(QStringLiteral("[usb] cleared saved Wi-Fi credentials"));
+}
+
+bool UsbFlasher::ingestDeviceInfoLine(const QString &line) {
+    static const QString prefix = QStringLiteral("CONSOLE_INFO ");
+    if (!line.startsWith(prefix)) {
+        return false;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(line.mid(prefix.size()).trimmed().toUtf8());
+    if (!doc.isObject()) {
+        return false;
+    }
+    const QJsonObject obj = doc.object();
+    const bool apMode = obj.value(QStringLiteral("ap_mode")).toBool(false);
+    const QString ip = obj.value(QStringLiteral("ip")).toString();
+    const QString activeSsid = obj.value(QStringLiteral("wifi_ssid")).toString();
+    const QString configuredSsid = obj.value(QStringLiteral("configured_ssid")).toString();
+
+    m_deviceApMode = apMode;
+    m_deviceIp = ip;
+    m_deviceWifiSsid = apMode ? QString() : (!activeSsid.isEmpty() ? activeSsid : configuredSsid);
+    emit deviceInfoUpdated();
+
+    if (!m_deviceWifiSsid.isEmpty()) {
+        m_pendingWifiRestore = false;
+        if (m_savedWifiSsid.isEmpty()) {
+            m_savedWifiSsid = m_deviceWifiSsid;
+            QSettings cfg;
+            cfg.setValue(QStringLiteral("wifi/lastSsid"), m_savedWifiSsid);
+            emit savedWifiChanged();
+        }
+    } else if (m_pendingWifiRestore && apMode && configuredSsid.isEmpty() && !m_savedWifiSsid.isEmpty()) {
+        m_pendingWifiRestore = false;
+        emit logLine(QStringLiteral("[usb] device has empty Wi-Fi NVS after flash; restoring '%1'...")
+                         .arg(m_savedWifiSsid));
+        provisionWifi(m_savedWifiSsid, m_savedWifiPass);
+    }
+    return true;
+}
+
 void UsbFlasher::provisionWifi(const QString &ssid, const QString &password) {
-    if (ssid.trimmed().isEmpty()) {
+    const QString cleanSsid = ssid.trimmed();
+    if (cleanSsid.isEmpty()) {
         emit logLine(QStringLiteral("[usb] Wi-Fi SSID cannot be empty"));
         return;
     }
+    m_pendingWifiRestore = false;
+    m_savedWifiSsid = cleanSsid;
+    m_savedWifiPass = password;
+    {
+        QSettings cfg;
+        cfg.setValue(QStringLiteral("wifi/lastSsid"), m_savedWifiSsid);
+        cfg.setValue(QStringLiteral("wifi/lastPass"), m_savedWifiPass);
+    }
+    emit savedWifiChanged();
+
     sendSerialCommand(QStringLiteral("WIFI_SET \"%1\" \"%2\"")
-                          .arg(escapeConsoleArg(ssid.trimmed()), escapeConsoleArg(password)));
+                          .arg(escapeConsoleArg(cleanSsid), escapeConsoleArg(password)));
 }
 
 void UsbFlasher::provisionToken(const QString &token) {
@@ -327,7 +505,62 @@ void UsbFlasher::onSerialReadyRead() {
 }
 
 void UsbFlasher::processSerialLine(const QString &line) {
+    if (ingestWifiScanLine(line)) {
+        return;
+    }
+    if (line.startsWith(QStringLiteral("CONSOLE_ERR WIFI_SCAN"))) {
+        m_wifiScanTimeout.stop();
+        setScanningWifi(false);
+    }
     emit logLine(QStringLiteral("[esp32] ") + line);
+    if (ingestDeviceInfoLine(line)) {
+        return;
+    }
+    if (line.contains(QStringLiteral("wifi:connected with "))) {
+        static const QRegularExpression ssidRe(QStringLiteral("wifi:connected with ([^,]+),"));
+        const auto mSsid = ssidRe.match(line);
+        if (mSsid.hasMatch()) {
+            const QString ssid = mSsid.captured(1).trimmed();
+            if (!ssid.isEmpty()) {
+                m_deviceWifiSsid = ssid;
+                m_deviceApMode = false;
+                m_pendingWifiRestore = false;
+                emit deviceInfoUpdated();
+                if (m_savedWifiSsid.isEmpty()) {
+                    m_savedWifiSsid = ssid;
+                    QSettings cfg;
+                    cfg.setValue(QStringLiteral("wifi/lastSsid"), m_savedWifiSsid);
+                    emit savedWifiChanged();
+                }
+            }
+        }
+    }
+    if (line.contains(QStringLiteral("Wi-Fi STA connected"))) {
+        static const QRegularExpression staIpRe(QStringLiteral("IP=([^\\s]+)"));
+        const auto mIp = staIpRe.match(line);
+        if (mIp.hasMatch()) {
+            m_deviceIp = mIp.captured(1);
+            m_deviceApMode = false;
+            m_pendingWifiRestore = false;
+            emit deviceInfoUpdated();
+        }
+        if (!m_scanningWifi) {
+            QTimer::singleShot(250, this, &UsbFlasher::scanWifi);
+        }
+    } else if (line.contains(QStringLiteral("SoftAP active:"))) {
+        m_deviceApMode = true;
+        m_deviceWifiSsid.clear();
+        m_deviceIp = QStringLiteral("192.168.4.1");
+        emit deviceInfoUpdated();
+        if (m_pendingWifiRestore && !m_savedWifiSsid.isEmpty()) {
+            m_pendingWifiRestore = false;
+            emit logLine(QStringLiteral("[usb] restoring saved Wi-Fi '%1' after firmware flash...")
+                             .arg(m_savedWifiSsid));
+            provisionWifi(m_savedWifiSsid, m_savedWifiPass);
+        } else if (!m_scanningWifi) {
+            QTimer::singleShot(250, this, &UsbFlasher::scanWifi);
+        }
+    }
     if (line.startsWith(QStringLiteral("CONSOLE_OK WIFI_STATUS"))) {
         static const QRegularExpression ipRe(QStringLiteral("ip=([^\\s]+)"));
         static const QRegularExpression apRe(QStringLiteral("ap=(\\d)"));
