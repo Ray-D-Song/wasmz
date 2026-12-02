@@ -594,6 +594,26 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
+    const install_embed_c = b.addInstallFileWithDir(
+        esp32s3_capi_obj.getEmittedBin(),
+        .{ .custom = "embed/src" },
+        "wasmz.c",
+    );
+    const install_embed_h = b.addInstallFileWithDir(
+        b.path("include/wasmz.h"),
+        .{ .custom = "embed/include" },
+        "wasmz.h",
+    );
+    const install_embed_zig_h = b.addInstallFileWithDir(
+        resolveZigHeader(b),
+        .{ .custom = "embed/include" },
+        "zig.h",
+    );
+    const embed_step = b.step("embed-c", "Emit freestanding C source (wasmz.c, wasmz.h, zig.h) for embedded targets");
+    embed_step.dependOn(&install_embed_c.step);
+    embed_step.dependOn(&install_embed_h.step);
+    embed_step.dependOn(&install_embed_zig_h.step);
+
     const install_esp32s3_c = b.addInstallFileWithDir(
         esp32s3_capi_obj.getEmittedBin(),
         .{ .custom = "esp32s3/src" },
@@ -609,43 +629,10 @@ pub fn build(b: *std.Build) void {
         .{ .custom = "esp32s3/include" },
         "zig.h",
     );
-    const esp32s3_step = b.step("esp32s3", "Emit freestanding C source (wasmz.c) + demo guest wasm for ESP32-S3");
+    const esp32s3_step = b.step("esp32s3", "Alias for embed-c (emits zig-out/esp32s3/{src,include})");
     esp32s3_step.dependOn(&install_esp32s3_c.step);
     esp32s3_step.dependOn(&install_esp32s3_h.step);
     esp32s3_step.dependOn(&install_esp32s3_zig_h.step);
-
-    // Compile the Zig hardware demo guest (`hw_demo.wasm`) into zig-out/esp32s3/
-    const esp32s3_guest_sdk_mod = b.createModule(.{
-        .root_source_file = b.path("ports/esp32s3/sdk/zig/wasmkit.zig"),
-        .target = wasm_target,
-        .optimize = .small,
-    });
-    const guest_examples = [_]struct { name: []const u8, src: []const u8 }{
-        .{ .name = "hw_demo", .src = "ports/esp32s3/examples/hw_demo_zig/main.zig" },
-        .{ .name = "lvgl_demo", .src = "ports/esp32s3/examples/lvgl_demo_zig/main.zig" },
-    };
-    for (guest_examples) |ex| {
-        const guest_exe = b.addExecutable(.{
-            .name = ex.name,
-            .root_module = b.createModule(.{
-                .root_source_file = b.path(ex.src),
-                .target = wasm_target,
-                .optimize = .small,
-                .single_threaded = true,
-                .strip = true,
-                .imports = &.{
-                    .{ .name = "wasmkit", .module = esp32s3_guest_sdk_mod },
-                },
-            }),
-        });
-        guest_exe.rdynamic = true;
-        guest_exe.entry = .disabled;
-
-        const install_guest = b.addInstallArtifact(guest_exe, .{
-            .dest_dir = .{ .override = .{ .custom = "esp32s3" } },
-        });
-        esp32s3_step.dependOn(&install_guest.step);
-    }
 
     // ── SQLite WASM fixture ───────────────────────────────────────────────────
     //
