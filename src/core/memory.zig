@@ -70,7 +70,7 @@ const use_mmap = builtin.target.os.tag == .linux or
 
 /// OS page alignment for mmap regions.  On macOS this is 16 KiB; on Linux 4 KiB.
 /// WASM_PAGE_SIZE (64 KiB) is always a multiple of this so all offsets are valid.
-const mmap_page_align = std.heap.page_size_min;
+const mmap_page_align = if (use_mmap) std.heap.page_size_min else 1;
 
 /// PROT_NONE / PROT_READ|WRITE constants that work for both the Linux
 /// packed struct PROT and the Apple `vm_prot_t` packed struct.
@@ -600,10 +600,7 @@ pub const Memory = struct {
                 .committed = 0,
             } } };
         } else {
-            return .{ .kind = .{ .owned_heap = .{
-                .allocator = std.heap.page_allocator,
-                .bytes = &[0]u8{},
-            } } };
+            return Memory.initBorrowed(@constCast(&[0]u8{}));
         }
     }
 

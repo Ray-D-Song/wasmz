@@ -10,6 +10,7 @@
 ///   3. Compile each function body into internal IR (CompiledFunction) using Lower (lazily on first call).
 ///   4. Assemble all compiled results into a Module for VM instantiation and execution.
 const std = @import("std");
+const builtin = @import("builtin");
 const zigrc = @import("zigrc");
 const parser_mod = @import("parser");
 const payload_mod = @import("payload");
@@ -866,12 +867,12 @@ const BuildState = struct {
             }
         }
 
-        const reserved_slots = try Module.compute_reserved_slots(func_type, info);
+        const local_layout = try Module.buildLocalSlotLayout(self.allocator, func_type, info.locals);
+        errdefer local_layout.deinit(self.allocator);
+        const reserved_slots = local_layout.reserved_slots;
         var params_slots: usize = 0;
         for (func_type.params()) |p| params_slots += if (p == .V128) 2 else 1;
         const locals_count: u16 = @intCast(reserved_slots - params_slots);
-        const local_layout = try Module.buildLocalSlotLayout(self.allocator, func_type, info.locals);
-        errdefer local_layout.deinit(self.allocator);
         // If body_owned is set (compileReader path), dupe the body into a
         // per-function heap allocation so it can be freed immediately after
         // compilation.  Otherwise (compile(bytes) path) borrow the slice
@@ -1348,7 +1349,8 @@ pub const Module = struct {
 
         var pending_start: usize = 0;
         var eof = false;
-        var read_buf: [64 * 1024]u8 = undefined;
+        const read_buf_size = if (builtin.target.os.tag == .freestanding) 4 * 1024 else 64 * 1024;
+        var read_buf: [read_buf_size]u8 = undefined;
 
         while (true) {
             while (true) {
@@ -2385,16 +2387,6 @@ pub const Module = struct {
         }
 
         return value;
-    }
-
-    /// Compute the total number of value slots needed for executing a function,
-    /// including both parameters and all local variables declared in the function body.
-    ///
-    /// V128 (SIMD) values occupy two consecutive slots; all other types occupy one slot.
-    fn compute_reserved_slots(func_type: FuncType, function_info: payload_mod.FunctionInformation) ModuleCompileError!ir.Slot {
-        const layout = try buildLocalSlotLayout(std.heap.page_allocator, func_type, function_info.locals);
-        defer layout.deinit(std.heap.page_allocator);
-        return layout.reserved_slots;
     }
 
     /// Build per-local base slot indices and the v128 base-slot list.

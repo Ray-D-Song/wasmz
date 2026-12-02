@@ -11,8 +11,15 @@
 ///     contain non-extern type" errors.
 ///   - wasmz_error_t is a heap-allocated struct holding a NUL-terminated message.
 const std = @import("std");
+const builtin = @import("builtin");
 const wasmz = @import("wasmz");
 const wasi = @import("wasi");
+
+const is_freestanding = builtin.target.os.tag == .freestanding;
+pub const std_options: std.Options = if (is_freestanding) .{
+    .page_size_min = 4096,
+    .page_size_max = 4096,
+} else .{};
 
 const Engine = wasmz.Engine;
 const Config = wasmz.Config;
@@ -36,7 +43,60 @@ const ForeignFunc = wasmz.ForeignFunc;
 const Trap = wasmz.Trap;
 const Allocator = std.mem.Allocator;
 
-const alloc = std.heap.c_allocator;
+const RawCAllocator = struct {
+    extern fn malloc(size: usize) callconv(.c) ?*anyopaque;
+    extern fn realloc(ptr: ?*anyopaque, size: usize) callconv(.c) ?*anyopaque;
+    extern fn free(ptr: ?*anyopaque) callconv(.c) void;
+
+    const min_align = @sizeOf(usize);
+
+    fn allocFn(_: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
+        const align_bytes = alignment.toByteUnits();
+        if (align_bytes <= min_align) {
+            return @ptrCast(malloc(len) orelse return null);
+        }
+        // Stash the original malloc pointer just before the aligned block so
+        // `freeFn` can recover it without relying on C11 aligned_alloc.
+        const overhead = align_bytes - 1 + @sizeOf(usize);
+        const total = std.math.add(usize, len, overhead) catch return null;
+        const raw: usize = @intFromPtr(malloc(total) orelse return null);
+        const aligned = std.mem.alignForward(usize, raw + @sizeOf(usize), align_bytes);
+        @as(*align(1) usize, @ptrFromInt(aligned - @sizeOf(usize))).* = raw;
+        return @ptrFromInt(aligned);
+    }
+
+    fn resizeFn(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) bool {
+        return false;
+    }
+
+    fn remapFn(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, _: usize) ?[*]u8 {
+        if (alignment.toByteUnits() <= min_align) {
+            return @ptrCast(realloc(memory.ptr, new_len) orelse return null);
+        }
+        return null;
+    }
+
+    fn freeFn(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, _: usize) void {
+        if (alignment.toByteUnits() <= min_align) {
+            free(memory.ptr);
+            return;
+        }
+        const aligned = @intFromPtr(memory.ptr);
+        const raw = @as(*align(1) const usize, @ptrFromInt(aligned - @sizeOf(usize))).*;
+        free(@ptrFromInt(raw));
+    }
+
+    const vtable: Allocator.VTable = .{
+        .alloc = allocFn,
+        .resize = resizeFn,
+        .remap = remapFn,
+        .free = freeFn,
+    };
+
+    const allocator: Allocator = .{ .ptr = undefined, .vtable = &vtable };
+};
+
+const alloc: Allocator = if (is_freestanding) RawCAllocator.allocator else std.heap.c_allocator;
 
 /// Panicking across the C ABI cannot be recovered from, so there is nothing to
 /// gain from Zig's stack-trace machinery here. Skipping it also keeps
@@ -44,9 +104,23 @@ const alloc = std.heap.c_allocator;
 /// otherwise need `LdrRegisterDllNotification` — a symbol the Windows SDK's
 /// ntdll import library does not provide.
 pub const panic = std.debug.FullPanic(struct {
+    extern fn puts(s: [*:0]const u8) callconv(.c) c_int;
+    extern fn abort() callconv(.c) noreturn;
+
     fn call(msg: []const u8, _: ?usize) noreturn {
-        std.debug.print("wasmz: panic: {s}\n", .{msg});
-        std.process.abort();
+        if (comptime is_freestanding) {
+            var buf: [160]u8 = undefined;
+            const prefix = "wasmz: panic: ";
+            @memcpy(buf[0..prefix.len], prefix);
+            const copy_len = @min(msg.len, buf.len - prefix.len - 1);
+            @memcpy(buf[prefix.len .. prefix.len + copy_len], msg[0..copy_len]);
+            buf[prefix.len + copy_len] = 0;
+            _ = puts(@ptrCast(&buf));
+            abort();
+        } else {
+            std.debug.print("wasmz: panic: {s}\n", .{msg});
+            std.process.abort();
+        }
     }
 }.call);
 
@@ -322,8 +396,9 @@ export fn wasmz_store_new(engine_handle: ?*wasmz_engine_t) ?*wasmz_store_t {
     const eng: *Engine = @ptrCast(@alignCast(eh.ptr));
 
     const cstore = alloc.create(CStore) catch return null;
+    const store_io = if (comptime is_freestanding) std.Io.failing else std.Io.Threaded.global_single_threaded.io();
     cstore.* = .{
-        .store = Store.init(alloc, eng.*, std.Io.Threaded.global_single_threaded.io()) catch {
+        .store = Store.init(alloc, eng.*, store_io) catch {
             alloc.destroy(cstore);
             return null;
         },

@@ -23,13 +23,15 @@ const builtin = @import("builtin");
 const core = @import("core");
 const arch = core.platform;
 
+pub const use_trampoline: bool = builtin.target.cpu.arch == .xtensa;
+
 pub inline fn comptime_call(
     comptime modifier: std.lang.CallModifier,
     func: anytype,
     args: anytype,
 ) void {
     _ = modifier;
-    if (builtin.mode == .debug or builtin.target.cpu.arch == .mips or builtin.target.cpu.arch == .wasm32) {
+    if (builtin.mode == .debug or builtin.target.cpu.arch == .mips or builtin.target.cpu.arch == .wasm32 or use_trampoline) {
         @call(.auto, func, args);
     } else {
         @call(.always_tail, func, args);
@@ -210,20 +212,22 @@ pub const EhFrame = struct {
 
 // Dispatch state (mutable, shared across all handlers in one invocation)
 
+const is_freestanding = builtin.target.os.tag == .freestanding;
+
 /// Default value-stack size in RawVal slots (8 bytes each).
 /// Grows by doubling on overflow up to MAX_VAL_STACK_SLOTS.
-pub const DEFAULT_VAL_STACK_SLOTS: usize = 1 * 1024;
+pub const DEFAULT_VAL_STACK_SLOTS: usize = if (is_freestanding) 256 else 1 * 1024;
 
 /// Hard upper bound for the value stack (prevents infinite growth).
 /// 16 Mi slots = 128 MiB — no real-world module should approach this.
-pub const MAX_VAL_STACK_SLOTS: usize = 16 * 1024 * 1024;
+pub const MAX_VAL_STACK_SLOTS: usize = if (is_freestanding) 64 * 1024 else 16 * 1024 * 1024;
 
 /// Default call-stack depth (max simultaneous live Wasm call frames).
 /// 1024 frames covers realistic recursion.  Grows by doubling on overflow.
-pub const DEFAULT_CALL_STACK_DEPTH: usize = 1024;
+pub const DEFAULT_CALL_STACK_DEPTH: usize = if (is_freestanding) 64 else 1024;
 
 /// Hard upper bound for the call stack.
-pub const MAX_CALL_STACK_DEPTH: usize = 1024 * 1024;
+pub const MAX_CALL_STACK_DEPTH: usize = if (is_freestanding) 1024 else 1024 * 1024;
 
 /// Mutable state shared by every handler in a single `execute()` invocation.
 pub const DispatchState = struct {
@@ -256,6 +260,12 @@ pub const DispatchState = struct {
     multi_results_inline: [16]RawVal = @splat(RawVal.fromBits64(0)),
     multi_results_heap: ?[]RawVal = null,
     multi_results_len: usize = 0,
+
+    // Trampoline dispatch continuation state (zero-sized on TCO targets)
+    trampoline_ip: if (use_trampoline) ?[*]u8 else void = if (use_trampoline) null else {},
+    trampoline_slots: if (use_trampoline) [*]RawVal else void = if (use_trampoline) undefined else {},
+    trampoline_r0: if (use_trampoline) u64 else void = if (use_trampoline) 0 else {},
+    trampoline_fp0: if (use_trampoline) f64 else void = if (use_trampoline) 0.0 else {},
 
     // Cached linear memory base/length
     // Avoids the `env.memory.bytes()` call (tagged-union dispatch + pointer
@@ -523,6 +533,13 @@ pub inline fn next(
     countOp("total");
     countOp("dispatch_next");
     const next_ip = ip + cur_stride;
+    if (comptime use_trampoline) {
+        frame.trampoline_ip = next_ip;
+        frame.trampoline_slots = slots;
+        frame.trampoline_r0 = r0;
+        frame.trampoline_fp0 = fp0;
+        return;
+    }
     const h: Handler = std.mem.bytesAsValue(Handler, next_ip[0..@sizeOf(Handler)]).*;
     comptime_call(.always_tail, h, .{ next_ip, slots, frame, env, r0, fp0 });
 }
@@ -557,11 +574,25 @@ pub inline fn nextWithLocalSetFusion(
         // Advance to the instruction after local_set
         const next_stride = stride(encode.ops.OpsLocalSet);
         const after_next_ip = next_ip + next_stride;
+        if (comptime use_trampoline) {
+            frame.trampoline_ip = after_next_ip;
+            frame.trampoline_slots = slots;
+            frame.trampoline_r0 = r0;
+            frame.trampoline_fp0 = fp0;
+            return;
+        }
         const h2: Handler = std.mem.bytesAsValue(Handler, after_next_ip[0..@sizeOf(Handler)]).*;
         comptime_call(.always_tail, h2, .{ after_next_ip, slots, frame, env, r0, fp0 });
     } else {
         // Not fused: dispatch normally
         countOp("dispatch_next");
+        if (comptime use_trampoline) {
+            frame.trampoline_ip = next_ip;
+            frame.trampoline_slots = slots;
+            frame.trampoline_r0 = r0;
+            frame.trampoline_fp0 = fp0;
+            return;
+        }
         comptime_call(.always_tail, h, .{ next_ip, slots, frame, env, r0, fp0 });
     }
 }
@@ -580,6 +611,13 @@ pub inline fn dispatch(
 ) void {
     countOp("total");
     countOp("dispatch_dispatch");
+    if (comptime use_trampoline) {
+        frame.trampoline_ip = ip;
+        frame.trampoline_slots = slots;
+        frame.trampoline_r0 = r0;
+        frame.trampoline_fp0 = fp0;
+        return;
+    }
     const h: Handler = std.mem.bytesAsValue(Handler, ip[0..@sizeOf(Handler)]).*;
     comptime_call(.always_tail, h, .{ ip, slots, frame, env, r0, fp0 });
 }

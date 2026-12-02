@@ -244,9 +244,24 @@ pub const VM = struct {
             error.StackOverflow => unreachable, // depth=0 < cap=DEFAULT
         };
 
-        const ip = func.code.ptr;
-        const h: dispatch_mod.Handler = @as(*const dispatch_mod.Handler, @ptrCast(ip)).*;
-        h(ip, entry_slots.ptr, &frame, &m3_env, 0, 0.0);
+        if (comptime dispatch_mod.use_trampoline) {
+            frame.trampoline_ip = func.code.ptr;
+            frame.trampoline_slots = entry_slots.ptr;
+            frame.trampoline_r0 = 0;
+            frame.trampoline_fp0 = 0.0;
+            while (frame.trampoline_ip) |cur_ip| {
+                frame.trampoline_ip = null;
+                const h: dispatch_mod.Handler = std.mem.bytesAsValue(
+                    dispatch_mod.Handler,
+                    cur_ip[0..@sizeOf(dispatch_mod.Handler)],
+                ).*;
+                h(cur_ip, frame.trampoline_slots, &frame, &m3_env, frame.trampoline_r0, frame.trampoline_fp0);
+            }
+        } else {
+            const ip = func.code.ptr;
+            const h: dispatch_mod.Handler = @as(*const dispatch_mod.Handler, @ptrCast(ip)).*;
+            h(ip, entry_slots.ptr, &frame, &m3_env, 0, 0.0);
+        }
 
         if (frame.multi_results_len > 0) {
             try self.saveLastResults(frame.multiResultsSlice());

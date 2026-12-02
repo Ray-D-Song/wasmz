@@ -3,6 +3,7 @@
 /// atomic_fence, atomic_load, atomic_store, atomic_rmw, atomic_cmpxchg,
 /// atomic_notify, atomic_wait32, atomic_wait64
 const std = @import("std");
+const builtin = @import("builtin");
 const ir = @import("../../compiler/ir.zig");
 const encode = @import("../../compiler/encode/encode.zig");
 const dispatch = @import("../dispatch.zig");
@@ -21,13 +22,44 @@ const stride = common.stride;
 const trapReturn = common.trapReturn;
 const effectiveAddr = common.effectiveAddr;
 
+inline fn nonAtomicLoad(comptime T: type, ptr: [*]u8) T {
+    return std.mem.bytesAsValue(T, ptr[0..@sizeOf(T)]).*;
+}
+
+inline fn nonAtomicStore(comptime T: type, ptr: [*]u8, val: T) void {
+    std.mem.bytesAsValue(T, ptr[0..@sizeOf(T)]).* = val;
+}
+
+inline fn nonAtomicRmw(comptime T: type, ptr: [*]u8, op: ir.AtomicRmwOp, val: T) T {
+    const slot = std.mem.bytesAsValue(T, ptr[0..@sizeOf(T)]);
+    const old = slot.*;
+    slot.* = switch (op) {
+        .add => old +% val,
+        .sub => old -% val,
+        .@"and" => old & val,
+        .@"or" => old | val,
+        .xor => old ^ val,
+        .xchg => val,
+    };
+    return old;
+}
+
+inline fn nonAtomicCmpxchg(comptime T: type, ptr: [*]u8, expected: T, replacement: T) T {
+    const slot = std.mem.bytesAsValue(T, ptr[0..@sizeOf(T)]);
+    const old = slot.*;
+    if (old == expected) slot.* = replacement;
+    return old;
+}
+
 // atomic_fence
 
 pub fn handle_atomic_fence(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, r0: u64, fp0: f64) callconv(dispatch.HandlerCallConv) void {
-    const Fence = struct {
-        threadlocal var dummy: u8 = 0;
-    };
-    _ = @atomicRmw(u8, &Fence.dummy, .Or, 0, .seq_cst);
+    if (comptime !builtin.single_threaded) {
+        const Fence = struct {
+            threadlocal var dummy: u8 = 0;
+        };
+        _ = @atomicRmw(u8, &Fence.dummy, .Or, 0, .seq_cst);
+    }
     dispatch.next(ip, stride(encode.ops.OpsNone), slots, frame, env, r0, fp0);
 }
 
@@ -51,7 +83,12 @@ pub fn handle_atomic_load(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, en
 
     const raw_ptr: [*]u8 = mem.ptr + ea;
     const atomic_u = arch.AtomicUint;
-    const val = switch (width) {
+    const val: u64 = if (comptime builtin.single_threaded) switch (width) {
+        .@"8" => nonAtomicLoad(u8, raw_ptr),
+        .@"16" => nonAtomicLoad(u16, raw_ptr),
+        .@"32" => nonAtomicLoad(u32, raw_ptr),
+        .@"64" => nonAtomicLoad(u64, raw_ptr),
+    } else switch (width) {
         .@"8" => @atomicLoad(u8, @as(*u8, @ptrCast(raw_ptr)), .seq_cst),
         .@"16" => @atomicLoad(u16, @as(*u16, @ptrCast(@alignCast(raw_ptr))), .seq_cst),
         .@"32" => @atomicLoad(u32, @as(*u32, @ptrCast(@alignCast(raw_ptr))), .seq_cst),
@@ -88,7 +125,14 @@ pub fn handle_atomic_store(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, e
         .i32 => @as(u64, @as(u32, @bitCast(slots[ops.src].readAs(i32)))),
         .i64 => @as(u64, @bitCast(slots[ops.src].readAs(i64))),
     };
-    switch (width) {
+    if (comptime builtin.single_threaded) {
+        switch (width) {
+            .@"8" => nonAtomicStore(u8, raw_ptr, @truncate(src_val)),
+            .@"16" => nonAtomicStore(u16, raw_ptr, @truncate(src_val)),
+            .@"32" => nonAtomicStore(u32, raw_ptr, @truncate(src_val)),
+            .@"64" => nonAtomicStore(u64, raw_ptr, src_val),
+        }
+    } else switch (width) {
         .@"8" => @atomicStore(u8, @as(*u8, @ptrCast(raw_ptr)), @truncate(src_val), .seq_cst),
         .@"16" => @atomicStore(u16, @as(*u16, @ptrCast(@alignCast(raw_ptr))), @truncate(src_val), .seq_cst),
         .@"32" => @atomicStore(u32, @as(*u32, @ptrCast(@alignCast(raw_ptr))), @truncate(src_val), .seq_cst),
@@ -122,7 +166,12 @@ pub fn handle_atomic_rmw(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env
         .i64 => @as(u64, @bitCast(slots[ops.src].readAs(i64))),
     };
 
-    const old: u64 = switch (width) {
+    const old: u64 = if (comptime builtin.single_threaded) switch (width) {
+        .@"8" => nonAtomicRmw(u8, raw_ptr, rmw_op, @truncate(src_val)),
+        .@"16" => nonAtomicRmw(u16, raw_ptr, rmw_op, @truncate(src_val)),
+        .@"32" => nonAtomicRmw(u32, raw_ptr, rmw_op, @truncate(src_val)),
+        .@"64" => nonAtomicRmw(u64, raw_ptr, rmw_op, src_val),
+    } else switch (width) {
         .@"8" => blk: {
             const p = @as(*u8, @ptrCast(raw_ptr));
             const v: u8 = @truncate(src_val);
@@ -208,7 +257,12 @@ pub fn handle_atomic_cmpxchg(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState,
         .i64 => @as(u64, @bitCast(slots[ops.replacement].readAs(i64))),
     };
 
-    const old: u64 = switch (width) {
+    const old: u64 = if (comptime builtin.single_threaded) switch (width) {
+        .@"8" => nonAtomicCmpxchg(u8, raw_ptr, @truncate(exp_val), @truncate(rep_val)),
+        .@"16" => nonAtomicCmpxchg(u16, raw_ptr, @truncate(exp_val), @truncate(rep_val)),
+        .@"32" => nonAtomicCmpxchg(u32, raw_ptr, @truncate(exp_val), @truncate(rep_val)),
+        .@"64" => nonAtomicCmpxchg(u64, raw_ptr, exp_val, rep_val),
+    } else switch (width) {
         .@"8" => blk: {
             const p = @as(*u8, @ptrCast(raw_ptr));
             const e: u8 = @truncate(exp_val);
