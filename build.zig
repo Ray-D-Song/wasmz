@@ -630,9 +630,7 @@ pub fn build(b: *std.Build) void {
     //
     // Builds the SQLite 3.53 amalgamation + Zig wrapper as a wasm32-wasi reactor.
     // The resulting sqlite3.wasm is used by sqlite_test.zig integration tests.
-    const sqlite_wasm_build = b.addSystemCommand(&.{
-        "zig", "build",
-    });
+    const sqlite_wasm_build = b.addSystemCommand(&.{ b.graph.zig_exe, "build" });
     sqlite_wasm_build.setCwd(b.path("tests/sqlite/fixtures/sqlite_wasm"));
 
     const sqlite_wasm_step = b.step("sqlite-wasm", "Build sqlite3.wasm fixture for integration tests");
