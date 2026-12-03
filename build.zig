@@ -640,8 +640,8 @@ pub fn build(b: *std.Build) void {
 
     // ── SQLite integration tests ──────────────────────────────────────────────
     //
-    // Requires sqlite3.wasm to be built first:  zig build sqlite-wasm
-    // Then run:                                  zig build test-sqlite
+    // Builds sqlite3.wasm first, then runs the integration tests.
+    // Run with: zig build test-sqlite
     const sqlite_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("tests/sqlite/sqlite_test.zig"),
@@ -656,4 +656,5 @@ pub fn build(b: *std.Build) void {
     const run_sqlite_tests = b.addRunArtifact(sqlite_tests);
     const sqlite_test_step = b.step("test-sqlite", "Run SQLite WASM integration tests");
     sqlite_test_step.dependOn(&run_sqlite_tests.step);
+    run_sqlite_tests.step.dependOn(sqlite_wasm_step);
 }
