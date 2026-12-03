@@ -26,7 +26,9 @@ pub const ExecResult = @import("vm/root.zig").ExecResult;
 pub const Config = @import("engine/config.zig").Config;
 pub const Module = @import("wasmz/module.zig").Module;
 pub const Store = @import("wasmz/store.zig").Store;
+
 const instance_mod = @import("wasmz/instance.zig");
+
 pub const Instance = instance_mod.Instance;
 pub const RawVal = instance_mod.RawVal;
 pub const ArcModule = instance_mod.ArcModule;
