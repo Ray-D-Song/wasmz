@@ -1,7 +1,7 @@
 BIN      := wasmz
 INSTALL  := $(HOME)/.local/bin
 
-.PHONY: build-debug build release install install-debug install-release uninstall test clib deps bench build-wasi build-wasm
+.PHONY: build-debug build release install install-debug install-release uninstall test test-sqlite clib deps bench count-ops build-wasi build-wasm
 
 build-debug:
 	zig build -Doptimize=debug -Dprofiling=true
@@ -37,6 +37,9 @@ uninstall:
 test:
 	zig build test
 	@echo "All unit tests passed."
+
+test-sqlite:
+	zig build test-sqlite -Doptimize=fast
 
 clib:
 	zig build clib
