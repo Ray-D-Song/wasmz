@@ -288,14 +288,12 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         }),
     });
-    b.installArtifact(clib);
 
     // Copy the public header to zig-out/include/wasmz.h
     const install_header = b.addInstallFile(
         b.path("include/wasmz.h"),
         "include/wasmz.h",
     );
-    b.getInstallStep().dependOn(&install_header.step);
 
     const clib_step = b.step("clib", "Build the C shared library (libwasmz)");
     clib_step.dependOn(&b.addInstallArtifact(clib, .{}).step);
