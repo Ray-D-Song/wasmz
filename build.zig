@@ -13,18 +13,7 @@ fn applyLinuxFullLto(compile: *std.Build.Step.Compile, resolved: std.Build.Resol
 }
 
 fn resolveZigHeader(b: *std.Build) std.Build.LazyPath {
-    const exe_dir = std.fs.path.dirname(b.graph.zig_exe).?;
-    const direct = b.pathJoin(&.{ exe_dir, "lib", "zig.h" });
-    if (std.Io.Dir.cwd().access(b.graph.io, direct, .{})) |_| {
-        return .{ .cwd_relative = direct };
-    } else |_| {}
-    if (std.fs.path.dirname(exe_dir)) |parent_dir| {
-        const parent = b.pathJoin(&.{ parent_dir, "lib", "zig.h" });
-        if (std.Io.Dir.cwd().access(b.graph.io, parent, .{})) |_| {
-            return .{ .cwd_relative = parent };
-        } else |_| {}
-    }
-    @panic("unable to locate zig.h next to zig executable");
+    return std.Build.LazyPath.zig_lib.path(b, "zig.h");
 }
 
 // Although this function looks imperative, it does not perform the build
