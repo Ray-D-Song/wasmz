@@ -86,9 +86,8 @@ The build mode affects panic handling in the CLI binary:
 # Run all unit tests
 make test
 
-# Run integration tests (requires building fixtures first)
-zig build sqlite-wasm    # Build SQLite WASM fixture
-zig build test-sqlite    # Run SQLite integration tests
+# Run SQLite integration tests (builds the fixture automatically)
+make test-sqlite
 ```
 
 ## Installation
