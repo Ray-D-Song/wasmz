@@ -567,5 +567,5 @@ pub fn build(b: *std.Build) void {
     const run_sqlite_tests = b.addRunArtifact(sqlite_tests);
     const sqlite_test_step = b.step("test-sqlite", "Run SQLite WASM integration tests");
     sqlite_test_step.dependOn(&run_sqlite_tests.step);
-    run_sqlite_tests.step.dependOn(sqlite_wasm_step);
+    sqlite_tests.step.dependOn(sqlite_wasm_step);
 }
