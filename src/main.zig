@@ -30,6 +30,7 @@ pub fn main(init: std.process.Init) !void {
 
     var stdout_buf: [8192]u8 = undefined;
     var stdout_bw = std.Io.File.stdout().writer(io, &stdout_buf);
+
     const stdout = &stdout_bw.interface;
     defer stdout_bw.interface.flush() catch {};
 
@@ -43,9 +44,11 @@ pub fn main(init: std.process.Init) !void {
         },
         else => cli.errors.fatal("Failed to parse args: {s}", .{@errorName(err)}),
     };
+
     defer parsed_args.deinit(allocator);
 
     var rt: cli.runtime.Runtime = undefined;
+
     cli.runtime.Runtime.init(&rt, allocator, io, init.environ_map, &parsed_args);
     defer rt.deinit();
 
