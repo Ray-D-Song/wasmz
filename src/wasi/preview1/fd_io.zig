@@ -190,16 +190,28 @@ pub const Output = struct {
         std.Io.File.writeStreamingAll(std.Io.File.stderr(), local_io, bytes) catch return error.Io;
     }
 
-    fn writev_stdout(_: ?*anyopaque, slices: []const []const u8) WriteError!void {
+    fn writev_stream(file: Io.File, slices: []const []const u8) WriteError!void {
         if (slices.len == 0) return;
-        const local_io = Io.Threaded.global_single_threaded.io();
-        _ = std.Io.File.writeStreaming(std.Io.File.stdout(), local_io, &.{}, slices, slices.len) catch return error.Io;
+        const io = Io.Threaded.global_single_threaded.io();
+        // The splat count repeats the last slice, not the whole vector.
+        var written = file.writeStreaming(io, &.{}, slices, 1) catch return error.Io;
+        // A short write may stop in the middle of any slice.
+        for (slices) |slice| {
+            if (written >= slice.len) {
+                written -= slice.len;
+                continue;
+            }
+            file.writeStreamingAll(io, slice[written..]) catch return error.Io;
+            written = 0;
+        }
+    }
+
+    fn writev_stdout(_: ?*anyopaque, slices: []const []const u8) WriteError!void {
+        return writev_stream(.stdout(), slices);
     }
 
     fn writev_stderr(_: ?*anyopaque, slices: []const []const u8) WriteError!void {
-        if (slices.len == 0) return;
-        const local_io = Io.Threaded.global_single_threaded.io();
-        _ = std.Io.File.writeStreaming(std.Io.File.stderr(), local_io, &.{}, slices, slices.len) catch return error.Io;
+        return writev_stream(.stderr(), slices);
     }
 
 };
