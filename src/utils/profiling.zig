@@ -641,7 +641,8 @@ pub fn printMemStats(store: *store_mod.Store, instance: *instance_mod.Instance) 
             instance_alloc_count,      vm_alloc_count,
             gc_alloc_count,            total_alloc_count,
         },
-    ) catch {};
+    ) catch return;
+    bw.interface.flush() catch {};
 }
 
 // On-exit (proc_exit callback)
