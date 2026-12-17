@@ -15,8 +15,15 @@ fn main() {
 
     let out_prefix = PathBuf::from(env::var("OUT_DIR").unwrap()).join("wasmz-zig-out");
 
+    let zig_optimize = env::var("WASMZ_OPTIMIZE").unwrap_or_else(|_| {
+        match env::var("OPT_LEVEL").as_deref() {
+            Ok("s") | Ok("z") => "small".to_string(),
+            _ => "fast".to_string(),
+        }
+    });
+
     let mut zig = Command::new("zig");
-    zig.args(["build", "static-lib", "-Doptimize=fast", "--prefix"])
+    zig.args(["build", "static-lib", &format!("-Doptimize={zig_optimize}"), "--prefix"])
         .arg(&out_prefix);
     if let Some(target) = zig_target() {
         zig.arg(format!("-Dtarget={target}"));
@@ -92,6 +99,7 @@ fn rerun_if_changed(wasmz_root: &Path) {
     println!("cargo:rerun-if-env-changed=ZIG");
     println!("cargo:rerun-if-env-changed=PATH");
     println!("cargo:rerun-if-env-changed=WASMZ_ROOT");
+    println!("cargo:rerun-if-env-changed=WASMZ_OPTIMIZE");
 
     for path in walk_dir(wasmz_root.join("src")) {
         if path.extension().is_some_and(|ext| ext == "zig") {
