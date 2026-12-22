@@ -18,6 +18,7 @@ function run(name, args, status = 0) {
 it('executes native and adapted commands and preserves explicit exit codes', () => {
   for (const name of ['command', 'adapted'])
     expect(run(name, ['--args', 'abc'])).toBe('hello: abc\n');
+  expect(run('command', ['--args', 'exit'], 1)).toBe('hello: exit\n');
   run('exit-code', [], 7);
 });
 
@@ -32,6 +33,7 @@ it('isolates preopens, environment and streams', () => {
     writeFileSync(join(root, 'outside'), 'safe');
     symlinkSync('../outside', join(a, 'escape'));
     const fs = (mode, ...flags) => run('filesystem', [...flags, '--args', mode]);
+    expect(fs('operations', '--dir', a + '::/sandbox')).toBe('operations passed\n');
     expect(fs('denied')).toBe('denied\n');
     expect(fs('read', '--dir-ro', a + '::/sandbox')).toBe('one\n');
     expect(fs('escape', '--dir', a + '::/sandbox')).toBe('contained\n');

@@ -5,7 +5,11 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/ops"
-zig build test install --prefix "$work/out" -Dwasi-coverage="$work/ops"
+case "${1:-}" in
+  --shared) zig build sdk --prefix "$work/out" -Dwasi-coverage="$work/ops" ;;
+  "") zig build test install --prefix "$work/out" -Dwasi-coverage="$work/ops" ;;
+  *) echo "usage: $0 [--shared]" >&2; exit 2 ;;
+esac
 WASMZ="$work/out/bin/wasmz" pnpm --dir tests test wasi/preview2
 python3 - "$work/ops" <<'PY'
 import pathlib, re, sys

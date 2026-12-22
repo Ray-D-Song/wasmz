@@ -5,13 +5,14 @@ Text parsing, runtime directives and cases requiring extra proposal flags are
 outside this binary validation harness.
 """
 import ctypes as c
+import os
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
-lib = c.CDLL(str(Path("zig-out/lib/libwasmz.so").resolve()))
+lib = c.CDLL(str(Path(os.environ.get("WASMZ_ENGINE_LIB", "zig-out/lib/libwasmz.so")).resolve()))
 ptr = c.c_void_p
 lib.wasmz_engine_new.restype = ptr
 lib.wasmz_component_new.argtypes = [ptr, ptr, c.c_size_t, c.POINTER(ptr)]
