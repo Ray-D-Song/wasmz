@@ -36,6 +36,8 @@ pub const HostContext = struct {
     host_instance: *HostInstance,
     host_data_ptr: ?*anyopaque,
     pending_trap: ?Trap = null,
+    // Callback-local memory view for hosts connected over the C ABI.
+    borrowed: ?struct { bytes: []u8, wide: bool, alloc: Allocator } = null,
 
     pub fn init(store: *Store, host_instance: *HostInstance, host_data_ptr: ?*anyopaque) HostContext {
         return .{
@@ -46,10 +48,12 @@ pub const HostContext = struct {
     }
 
     pub fn allocator(self: *HostContext) Allocator {
+        if (self.borrowed) |v| return v.alloc;
         return self.store.allocator;
     }
 
     pub fn memory(self: *HostContext) ?[]u8 {
+        if (self.borrowed) |v| return if (v.bytes.len == 0) null else v.bytes;
         const mem = self.host_instance.memory;
         const b = mem.bytes();
         return if (b.len == 0) null else b;
@@ -78,6 +82,7 @@ pub const HostContext = struct {
 
     /// True when the guest module uses memory64 linear-memory addresses.
     pub fn memory64(self: *const HostContext) bool {
+        if (self.borrowed) |v| return v.wide;
         return self.host_instance.module.memory64();
     }
 

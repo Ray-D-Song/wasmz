@@ -51,7 +51,7 @@ const Exchange = struct {
         x.finished = true;
     }
 };
-fn connection(cfg: *p2.Host, c: wasmz.Component, stream: Io.net.Stream) !void {
+fn connection(cfg: anytype, c: anytype, stream: Io.net.Stream) !void {
     const io = cfg.io;
     defer stream.close(io);
     var read_buf: [32768]u8 = undefined;
@@ -71,28 +71,45 @@ fn connection(cfg: *p2.Host, c: wasmz.Component, stream: Io.net.Stream) !void {
         if (std.ascii.eqlIgnoreCase(h.name, "host")) authority = try a.dupe(u8, h.value) else if (!std.ascii.eqlIgnoreCase(h.name, "connection") and !std.ascii.eqlIgnoreCase(h.name, "transfer-encoding"))
             try headers.append(a, .{ .name = try a.dupe(u8, h.name), .value = try a.dupe(u8, h.value) });
     }
-    var linker: wasmz.ComponentLinker = .{};
-    cfg.addToLinker(&linker);
-    var diag: wasmz.component.linker.Diagnostic = .{};
-    const inst = try wasmz.ComponentInstance.init(cfg.env_args.allocator, io, c, linker, &diag);
-    defer inst.deinit();
     var buf: [8192]u8 = undefined;
     const body = if (req.head.content_length == null and req.head.transfer_encoding == .none) Io.Reader.ending else try req.readerExpectContinue(&buf);
     var x = Exchange{ .req = &req, .reader = body };
-    try p2.handleHttp(inst, .{ .method = @tagName(req.head.method), .path = path, .authority = authority, .headers = headers.items, .read_trailers = Exchange.trailers, .input = .{ .ctx = &x, .read_fn = Exchange.read } }, .{ .ctx = &x, .start = Exchange.start, .output = .{ .ctx = &x, .write_fn = Exchange.write, .flush_fn = Exchange.flush }, .finish = Exchange.finish });
+    try cfg.handle(a, c, .{ .method = @tagName(req.head.method), .path = path, .authority = authority, .headers = headers.items, .read_trailers = Exchange.trailers, .input = .{ .ctx = &x, .read_fn = Exchange.read } }, .{ .ctx = &x, .start = Exchange.start, .output = .{ .ctx = &x, .write_fn = Exchange.write, .flush_fn = Exchange.flush }, .finish = Exchange.finish });
     if (!x.finished) return error.UnfinishedResponse;
 }
-fn worker(cfg: *p2.Host, c: wasmz.Component, stream: Io.net.Stream, permits: *Io.Semaphore) Io.Cancelable!void {
-    defer permits.post(cfg.io);
-    connection(cfg, c, stream) catch |err| {
-        if (err == error.Canceled) return error.Canceled;
-        if (err != error.HttpConnectionClosing) std.debug.print("HTTP request failed: {s}\n", .{@errorName(err)});
+fn Worker(comptime T: type, comptime C: type) type {
+    return struct {
+        fn worker(cfg: T, c: C, stream: Io.net.Stream, permits: *Io.Semaphore) Io.Cancelable!void {
+            defer permits.post(cfg.io);
+            connection(cfg, c, stream) catch |err| {
+                if (err == error.Canceled) return error.Canceled;
+                if (err != error.HttpConnectionClosing) std.debug.print("HTTP request failed: {s}\n", .{@errorName(err)});
+            };
+        }
     };
 }
+const Native = struct {
+    io: Io,
+    host: *p2.Host,
+    pub fn handle(self: Native, _: std.mem.Allocator, c: wasmz.Component, req: p2.http.Request, res: p2.http.Response) !void {
+        const cfg = self.host;
+        const io = self.io;
+        var linker: wasmz.ComponentLinker = .{};
+        cfg.addToLinker(&linker);
+        var diag: wasmz.component.linker.Diagnostic = .{};
+        const inst = try wasmz.ComponentInstance.init(cfg.env_args.allocator, io, c, linker, &diag);
+        defer inst.deinit();
+        try p2.handleHttp(inst, req, res);
+    }
+};
+
 pub fn serve(cfg: *p2.Host, c: wasmz.Component, address: []const u8) !u8 {
     if (@import("builtin").os.tag == .wasi) return error.UnsupportedPlatform;
     _ = try p2.findExport(c, .http_incoming_handler_handle);
     cfg.setStdin(.{});
+    return listen(Native{ .io = cfg.io, .host = cfg }, c, address);
+}
+pub fn listen(cfg: anytype, c: anytype, address: []const u8) !u8 {
     const addr = try Io.net.IpAddress.parseLiteral(address);
     var listener = try addr.listen(cfg.io, .{ .reuse_address = true });
     defer listener.deinit(cfg.io);
@@ -104,7 +121,7 @@ pub fn serve(cfg: *p2.Host, c: wasmz.Component, address: []const u8) !u8 {
     while (true) {
         try permits.wait(cfg.io);
         const stream = try listener.accept(cfg.io);
-        group.concurrent(cfg.io, worker, .{ cfg, c, stream, &permits }) catch |err| {
+        group.concurrent(cfg.io, Worker(@TypeOf(cfg), @TypeOf(c)).worker, .{ cfg, c, stream, &permits }) catch |err| {
             stream.close(cfg.io);
             return err;
         };

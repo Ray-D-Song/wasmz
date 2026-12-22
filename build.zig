@@ -184,6 +184,67 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&b.addRunArtifact(gc_tests).step);
 
+    const engine_lib = b.addLibrary(.{
+        .name = "wasmz-engine",
+        .linkage = .dynamic,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/engine_lib.zig"),
+            .strip = optimize != .debug,
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "wasmz", .module = mod }},
+        }),
+    });
+    const engine_static = b.addLibrary(.{ .name = "wasmz-engine", .linkage = .static, .root_module = engine_lib.root_module });
+    b.step("engine-static", "Build the static engine without WASI").dependOn(&b.addInstallArtifact(engine_static, .{}).step);
+    const host_lib = b.addLibrary(.{
+        .name = "wasmz-wasi",
+        .linkage = .dynamic,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/wasi_lib.zig"),
+            .strip = optimize != .debug,
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "wasmz", .module = mod }, .{ .name = "wasi", .module = wasi_mod } },
+        }),
+    });
+    linkSdk(host_lib, engine_lib, target.result.os.tag);
+
+    if (target.result.os.tag == .macos) {
+        engine_lib.install_name = "@rpath/libwasmz-engine.dylib";
+        host_lib.install_name = "@rpath/libwasmz-wasi.dylib";
+        host_lib.root_module.addRPathSpecial("@loader_path");
+    } else if (target.result.os.tag != .windows) host_lib.root_module.addRPathSpecial("$ORIGIN");
+    const engine_step = b.step("engine-lib", "Build the standalone engine");
+    engine_step.dependOn(&b.addInstallArtifact(engine_lib, .{}).step);
+    const host_step = b.step("wasi-lib", "Build the WASI host and engine");
+    host_step.dependOn(engine_step);
+    host_step.dependOn(&b.addInstallArtifact(host_lib, .{}).step);
+
+    const headers = b.addTranslateC(.{ .root_source_file = b.path("include/wasmz.h"), .target = target, .optimize = optimize });
+    const cli_shared = b.addExecutable(.{
+        .name = "wasmz",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/shared_main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .strip = optimize != .debug,
+            .imports = &.{ .{ .name = "wasmz", .module = mod }, .{ .name = "wasi", .module = wasi_mod }, .{ .name = "c", .module = headers.createModule() } },
+        }),
+    });
+    linkSdk(cli_shared, host_lib, target.result.os.tag);
+    linkSdk(cli_shared, engine_lib, target.result.os.tag);
+    if (target.result.os.tag == .macos) cli_shared.root_module.addRPathSpecial("@executable_path/../lib") else if (target.result.os.tag != .windows) cli_shared.root_module.addRPathSpecial("$ORIGIN/../lib");
+    const shared_step = b.step("cli-shared", "Build the dynamically linked CLI (use a separate prefix)");
+    shared_step.dependOn(host_step);
+    shared_step.dependOn(&b.addInstallArtifact(cli_shared, .{}).step);
+    const sdk = b.step("sdk", "Install the dynamic CLI, libraries and headers");
+    sdk.dependOn(shared_step);
+    sdk.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("examples/sdk"), .install_dir = .prefix, .install_subdir = "examples" }).step);
+    sdk.dependOn(&b.addInstallFile(b.path("LICENSE"), "LICENSE").step);
     // ── C API shared library (libwasmz) ──────────────────────────────────────
     //
     // Build with: zig build clib
@@ -216,7 +277,15 @@ pub fn build(b: *std.Build) void {
     const clib_step = b.step("clib", "Build the C shared library (libwasmz)");
     clib_step.dependOn(&b.addInstallArtifact(clib, .{}).step);
     clib_step.dependOn(&install_header.step);
+    sdk.dependOn(&install_header.step);
 
+    for ([_][]const u8{ "wasmz_engine.h", "wasmz_wasi.h" }) |header| {
+        const path = b.fmt("include/{s}", .{header});
+        const install = b.addInstallFile(b.path(path), path);
+        clib_step.dependOn(&install.step);
+        install_header.step.dependOn(&install.step);
+        (if (std.mem.eql(u8, header, "wasmz_engine.h")) engine_step else host_step).dependOn(&install.step);
+    }
     // Static-lib companion of `clib` — built so Apple Store-eligible iOS /
     // watchOS / tvOS apps can link wasmz in directly (no JIT, no dlopen).
     // Mirrors the wasm-benchmark project convention (`zwasm` exposes the
@@ -538,6 +607,11 @@ pub fn build(b: *std.Build) void {
         "zig.h",
     );
     const esp32s3_step = b.step("esp32s3", "Alias for embed-c (emits zig-out/esp32s3/{src,include})");
+    for ([_][]const u8{ "wasmz_engine.h", "wasmz_wasi.h" }) |header| {
+        const path = b.fmt("include/{s}", .{header});
+        embed_step.dependOn(&b.addInstallFileWithDir(b.path(path), .{ .custom = "embed/include" }, header).step);
+        esp32s3_step.dependOn(&b.addInstallFileWithDir(b.path(path), .{ .custom = "esp32s3/include" }, header).step);
+    }
     esp32s3_step.dependOn(&install_esp32s3_c.step);
     esp32s3_step.dependOn(&install_esp32s3_h.step);
     esp32s3_step.dependOn(&install_esp32s3_zig_h.step);
@@ -574,4 +648,13 @@ pub fn build(b: *std.Build) void {
     const sqlite_test_step = b.step("test-sqlite", "Run SQLite WASM integration tests");
     sqlite_test_step.dependOn(&run_sqlite_tests.step);
     sqlite_tests.step.dependOn(sqlite_wasm_step);
+}
+
+// Linking a generated library by path implicitly embeds its cache directory.
+fn linkSdk(client: *std.Build.Step.Compile, lib: *std.Build.Step.Compile, os: std.Target.Os.Tag) void {
+    if (os == .linux or os == .macos) {
+        client.root_module.addLibraryPath(lib.getEmittedBin().dirname());
+        client.root_module.linkSystemLibrary(lib.name, .{ .use_pkg_config = .no, .preferred_link_mode = .dynamic });
+    } else client.root_module.linkLibrary(lib);
+    client.each_lib_rpath = false;
 }

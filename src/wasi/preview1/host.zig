@@ -152,6 +152,10 @@ pub const Host = struct {
     }
 
     pub fn addToLinker(self: *Host, linker: *Linker, allocator: Allocator) Allocator.Error!void {
+        try self.register(linker, allocator);
+    }
+
+    pub fn register(self: *Host, linker: anytype, allocator: Allocator) !void {
         const specs = .{
             .{ "args_sizes_get", args_sizes_get, &[_]ValType{ .I32, .I32 } },
             .{ "args_get", args_get, &[_]ValType{ .I32, .I32 } },
@@ -205,6 +209,10 @@ pub const Host = struct {
 
         inline for (specs) |spec| {
             const result_types: []const ValType = if (@typeInfo(@TypeOf(spec)).@"struct".field_types.len == 4) spec[3] else default_result_types;
+            if (comptime @TypeOf(linker) != *Linker) {
+                try linker.bind(self, types.module_name, spec[0], spec[1], spec[2], result_types);
+                continue;
+            }
             try linker.define(allocator, types.module_name, spec[0], HostFunc.init(
                 self,
                 spec[1],

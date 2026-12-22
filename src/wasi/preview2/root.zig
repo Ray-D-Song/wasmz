@@ -3,6 +3,7 @@ const wasmz = @import("wasmz");
 const types = wasmz.component.types;
 const linker = wasmz.component.linker;
 pub const bindings = @import("bindings.zig");
+pub const State = @import("host.zig").State;
 pub const Host = @import("host.zig").Host;
 pub const Input = @import("io.zig").Input;
 pub const Output = @import("io.zig").Output;

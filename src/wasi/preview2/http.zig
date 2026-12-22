@@ -208,11 +208,15 @@ fn fields(s: *State, a: A, op: Op, args: []const V, o: *Object) !V {
 }
 pub fn handle(inst: *wasmz.ComponentInstance, req: Request, res: Response) !void {
     if (inst.busy or inst.failed) return error.CannotEnterComponent;
+    const f = try p2.findExport(inst.component, .http_incoming_handler_handle);
+    const s = try State.from(inst);
+    return handleWith(s, inst, f, req, res);
+}
+
+pub fn handleWith(s: *State, inst: anytype, f: anytype, req: Request, res: Response) !void {
     if (!token(req.method) or !std.unicode.utf8ValidateSlice(req.path)) return error.InvalidRequest;
     if (req.authority) |v| if (!std.unicode.utf8ValidateSlice(v)) return error.InvalidRequest;
     for (req.headers) |h| if (!token(h.name) or !valid(h.value)) return error.InvalidRequest;
-    const f = try p2.findExport(inst.component, .http_incoming_handler_handle);
-    const s = try State.from(inst);
     const input = try Object.create(s);
     defer input.release();
     input.method = try input.mem().dupe(u8, req.method);

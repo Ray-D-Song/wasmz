@@ -14,7 +14,6 @@ const std = @import("std");
 const builtin = @import("builtin");
 const wasmz = @import("wasmz");
 const is_freestanding = builtin.target.os.tag == .freestanding;
-const wasi = if (is_freestanding) struct {} else @import("wasi");
 
 pub const std_options: std.Options = if (is_freestanding) .{
     .page_size_min = 4096,
@@ -363,10 +362,13 @@ export fn wasmz_engine_new() ?*wasmz_engine_t {
 }
 
 export fn wasmz_engine_new_with_limit(mem_limit_bytes: u64) ?*wasmz_engine_t {
+    return wasmz_engine_new_config(if (mem_limit_bytes == 0) std.math.maxInt(u64) else mem_limit_bytes, false, false, true);
+}
+export fn wasmz_engine_new_config(mem_limit_bytes: u64, legacy: bool, eager: bool, validate: bool) ?*wasmz_engine_t {
     const eng_ptr = alloc.create(Engine) catch return null;
-    const limit: ?u64 = if (mem_limit_bytes == 0) null else mem_limit_bytes;
+    const limit: ?u64 = if (mem_limit_bytes == std.math.maxInt(u64)) null else mem_limit_bytes;
 
-    eng_ptr.* = Engine.init(alloc, Config{ .mem_limit_bytes = limit }) catch {
+    eng_ptr.* = Engine.init(alloc, Config{ .mem_limit_bytes = limit, .legacy_exceptions = legacy, .eager_compile = eager, .validate = validate }) catch {
         alloc.destroy(eng_ptr);
 
         return null;
@@ -1471,6 +1473,27 @@ export fn wasmz_module_export_name(handle: ?*const wasmz_module_t, index: usize)
     return null;
 }
 
+export fn wasmz_module_export_bytes(h: *const wasmz_module_t, index: usize, out: *bridge.Bytes) bool {
+    const arc: *const ArcModule = @ptrCast(@alignCast(h.ptr));
+    var it = arc.value.exports.iterator();
+    var i: usize = 0;
+    while (it.next()) |entry| : (i += 1) {
+        if (i == index) {
+            out.* = .of(entry.key_ptr.*);
+            return true;
+        }
+    }
+    return false;
+}
+export fn wasmz_instance_set_trace(h: *wasmz_instance_t, enabled: bool) void {
+    const inst: *Instance = @ptrCast(@alignCast(h.ptr));
+    inst.mem_trace = enabled;
+}
+export fn wasmz_instance_print_mem_stats(h: *wasmz_instance_t) void {
+    if (is_freestanding) return;
+    const inst: *Instance = @ptrCast(@alignCast(h.ptr));
+    wasmz.profiling.printMemStats(inst.store, inst);
+}
 // Store user data
 
 export fn wasmz_store_set_user_data(handle: ?*wasmz_store_t, user_data: ?*anyopaque) void {
@@ -1529,10 +1552,6 @@ pub const wasmz_table_t = extern struct {
 };
 
 pub const wasmz_table_host_func_t = extern struct {
-    ptr: *anyopaque,
-};
-
-pub const wasmz_wasi_host_t = extern struct {
     ptr: *anyopaque,
 };
 
@@ -2390,181 +2409,73 @@ export fn wasmz_linker_define_table(
     return null;
 }
 
-// WASI Preview 1 host
-
-const CWasiHost = if (is_freestanding) struct {} else struct {
-    host: wasi.preview1.Host,
-};
-
-export fn wasmz_wasi_host_new() ?*wasmz_wasi_host_t {
-    if (comptime is_freestanding) return null;
-
-    const wh = alloc.create(CWasiHost) catch return null;
-
-    wh.* = .{
-        .host = wasi.preview1.Host.init(alloc, std.Io.Threaded.global_single_threaded.io()),
-    };
-
-    const handle = alloc.create(wasmz_wasi_host_t) catch {
-        wh.host.deinit();
-        alloc.destroy(wh);
-
-        return null;
-    };
-
-    handle.* = .{ .ptr = wh };
-
-    return handle;
-}
-
-export fn wasmz_wasi_host_delete(handle: ?*wasmz_wasi_host_t) void {
-    if (comptime is_freestanding) return;
-
-    const h = handle orelse return;
-    const wh: *CWasiHost = @ptrCast(@alignCast(h.ptr));
-
-    wh.host.deinit();
-    alloc.destroy(wh);
-    alloc.destroy(h);
-}
-
-export fn wasmz_wasi_host_set_args(
-    handle: ?*wasmz_wasi_host_t,
-    args_ptr: ?[*]const [*:0]const u8,
-    count: usize,
-) ?*wasmz_error_t {
-    if (comptime is_freestanding) return makeError("wasi host unsupported on freestanding", .{});
-
-    const h = handle orelse return makeError("wasi host is null", .{});
-    const wh: *CWasiHost = @ptrCast(@alignCast(h.ptr));
-
-    if (count > 0 and args_ptr == null) return makeError("args is null", .{});
-
-    const slices = alloc.alloc([]const u8, count) catch return makeError("out of memory", .{});
-    defer alloc.free(slices);
-
-    for (0..count) |i| {
-        slices[i] = std.mem.span(args_ptr.?[i]);
-    }
-
-    wh.host.setArgs(slices) catch return makeError("out of memory", .{});
-
-    return null;
-}
-
-export fn wasmz_wasi_host_set_env(
-    handle: ?*wasmz_wasi_host_t,
-    keys_ptr: ?[*]const [*:0]const u8,
-    vals_ptr: ?[*]const [*:0]const u8,
-    count: usize,
-) ?*wasmz_error_t {
-    if (comptime is_freestanding) return makeError("wasi host unsupported on freestanding", .{});
-
-    const h = handle orelse return makeError("wasi host is null", .{});
-    const wh: *CWasiHost = @ptrCast(@alignCast(h.ptr));
-
-    if (count > 0 and (keys_ptr == null or vals_ptr == null)) return makeError("env keys/values null", .{});
-
-    const vars = alloc.alloc(wasi.preview1.EnvVar, count) catch return makeError("out of memory", .{});
-    defer alloc.free(vars);
-
-    for (0..count) |i| {
-        vars[i] = .{
-            .key = std.mem.span(keys_ptr.?[i]),
-            .value = std.mem.span(vals_ptr.?[i]),
-        };
-    }
-
-    wh.host.setEnv(vars) catch return makeError("out of memory", .{});
-
-    return null;
-}
-
-export fn wasmz_wasi_host_add_preopen(
-    handle: ?*wasmz_wasi_host_t,
-    guest_path_ptr: ?[*:0]const u8,
-    host_path_ptr: ?[*:0]const u8,
-) ?*wasmz_error_t {
-    if (comptime is_freestanding) return makeError("wasi host unsupported on freestanding", .{});
-
-    const h = handle orelse return makeError("wasi host is null", .{});
-    const gp = guest_path_ptr orelse return makeError("guest_path is null", .{});
-    const hp = host_path_ptr orelse return makeError("host_path is null", .{});
-    const wh: *CWasiHost = @ptrCast(@alignCast(h.ptr));
-
-    _ = wh.host.addMappedPreopen(std.mem.span(gp), std.mem.span(hp)) catch |err|
-        return makeErrorKind(ERR_RUNTIME, "add preopen failed: {s}", .{@errorName(err)});
-
-    return null;
-}
-
-export fn wasmz_wasi_host_set_stdio_fds(
-    handle: ?*wasmz_wasi_host_t,
-    stdin_fd: i32,
-    stdout_fd: i32,
-    stderr_fd: i32,
-) void {
-    if (comptime is_freestanding) return;
-
-    const h = handle orelse return;
-    const wh: *CWasiHost = @ptrCast(@alignCast(h.ptr));
-
-    if (stdin_fd >= 0) wh.host.setStdinFd(stdin_fd);
-
-    if (stdout_fd >= 0) wh.host.setStdoutFd(stdout_fd);
-
-    if (stderr_fd >= 0) wh.host.setStderrFd(stderr_fd);
-}
-
-export fn wasmz_wasi_host_set_return_on_exit(handle: ?*wasmz_wasi_host_t, return_on_exit: c_int) void {
-    if (comptime is_freestanding) return;
-
-    const h = handle orelse return;
-    const wh: *CWasiHost = @ptrCast(@alignCast(h.ptr));
-
-    wh.host.setReturnOnExit(return_on_exit != 0);
-}
-
-export fn wasmz_wasi_host_exit_code(handle: ?*const wasmz_wasi_host_t, out_code: ?*u32) c_int {
-    if (comptime is_freestanding) return 0;
-
-    const h = handle orelse return 0;
-    const wh: *const CWasiHost = @ptrCast(@alignCast(h.ptr));
-
-    if (wh.host.exitCode()) |c| {
-        if (out_code) |p| p.* = c;
-
-        return 1;
-    }
-
-    return 0;
-}
-
-export fn wasmz_linker_add_wasi(
-    linker_handle: ?*wasmz_linker_t,
-    wasi_handle: ?*wasmz_wasi_host_t,
-) ?*wasmz_error_t {
-    if (comptime is_freestanding) return makeError("wasi host unsupported on freestanding", .{});
-
-    const lh = linker_handle orelse return makeError("linker is null", .{});
-    const wh_ptr = wasi_handle orelse return makeError("wasi host is null", .{});
-    const clinker: *CLinker = @ptrCast(@alignCast(lh.ptr));
-    const wh: *CWasiHost = @ptrCast(@alignCast(wh_ptr.ptr));
-
-    wh.host.addToLinker(&clinker.linker, alloc) catch |err|
-        return makeError("add wasi to linker failed: {s}", .{@errorName(err)});
-
-    return null;
-}
-
-// Component handles are native-only. Each instance owns its I/O runtime.
+// The compatibility library exports both sets of entry points.
 comptime {
+    if (!@hasDecl(@import("root"), "engine_only")) _ = @import("capi/wasi.zig");
     if (!is_freestanding) _ = ComponentApi;
 }
+export fn wasmz_bridge_error(kind: c_int, msg: bridge.Bytes) *wasmz_error_t {
+    return makeErrorKind(kind, "{s}", .{msg.slice()});
+}
+export fn wasmz_context_is_memory64(ctx: *HostContext) bool {
+    return ctx.memory64();
+}
+
+const bridge = @import("capi/bridge.zig");
 const ComponentApi = struct {
-    const Host = wasi.preview2.Host;
     const Component = wasmz.Component;
-    const Runtime = struct { io: std.Io.Threaded, instance: *wasmz.ComponentInstance };
+    const V = wasmz.component.Value;
+    const Runtime = struct {
+        io: std.Io.Threaded,
+        instance: *wasmz.ComponentInstance,
+        callbacks: ?bridge.Provider = null,
+        state: ?*anyopaque = null,
+        delivering: bool = false,
+
+        fn cast(raw: *anyopaque) *Runtime {
+            return @ptrCast(@alignCast(raw));
+        }
+        fn verify(raw: *anyopaque, name: []const u8, member: ?[]const u8, b: wasmz.component.linker.Binding) !u32 {
+            const cb = cast(raw).callbacks.?;
+            var arena = std.heap.ArenaAllocator.init(alloc);
+            defer arena.deinit();
+            var id: u32 = 0;
+            const sig = try bridge.signature(arena.allocator(), b);
+            switch (cb.check.?(cb.context.?, .of(name), .of(member orelse ""), .of(sig), &id)) {
+                0 => return id,
+                1 => return error.SignatureMismatch,
+                2 => return error.UnsupportedVersion,
+                else => return error.MissingComponentImport,
+            }
+        }
+        fn init(raw: *anyopaque, _: Allocator) !*anyopaque {
+            const r = cast(raw);
+            const cb = r.callbacks.?;
+            r.state = cb.create.?(cb.context.?) orelse return error.HostInitializationFailed;
+            // No dependency on the caller's temporary configuration after init.
+            r.callbacks.?.context = r.state.?;
+            return r;
+        }
+        fn deinit(raw: *anyopaque) void {
+            const r = cast(raw);
+            r.callbacks.?.destroy.?(r.state.?);
+            r.state = null;
+        }
+        fn call(raw: *anyopaque, a: Allocator, id: u32, args: []const V) !V {
+            const r = cast(raw);
+            const in = try bridge.Value.pack(a, args);
+            var got = bridge.Capture{ .a = a };
+            switch (r.callbacks.?.call.?(r.state.?, id, in.ptr, in.len, bridge.Capture.receive, &got)) {
+                0 => return got.value orelse error.InvalidHostResult,
+                1 => return error.WasiExit,
+                else => return error.HostCallbackFailed,
+            }
+        }
+        fn drop(raw: *anyopaque, h: wasmz.component.resources.Handle) !void {
+            const r = cast(raw);
+            if (r.callbacks.?.drop.?(r.state.?, .of(h.name), h.rep, h.borrowed) != 0) return error.InvalidHandle;
+        }
+    };
     const Error = ?*wasmz_error_t;
     const Strings = ?[*]const [*:0]const u8;
     fn failure(err: anyerror) Error {
@@ -2593,94 +2504,23 @@ const ComponentApi = struct {
             alloc.destroy(c);
         }
     }
-    export fn wasmz_wasi2_host_new() ?*Host {
-        const h = alloc.create(Host) catch return null;
-        h.* = Host.init(alloc, std.Io.Threaded.global_single_threaded.io());
-        return h;
-    }
-    export fn wasmz_wasi2_host_delete(value: ?*Host) void {
-        if (value) |h| {
-            h.deinit();
-            alloc.destroy(h);
-        }
-    }
-    export fn wasmz_wasi2_set_args(value: ?*Host, argv: Strings, len: usize) Error {
-        const h = value orelse return invalid();
-        if (len > 0 and argv == null) return invalid();
-        const list = alloc.alloc([]const u8, len) catch |err| return failure(err);
-        defer alloc.free(list);
-        for (list, 0..) |*v, i| v.* = std.mem.span(argv.?[i]);
-        h.setArgs(list) catch |err| return failure(err);
-        return null;
-    }
-    export fn wasmz_wasi2_set_env(value: ?*Host, keys: Strings, vals: Strings, len: usize) Error {
-        const h = value orelse return invalid();
-        if (len > 0 and (keys == null or vals == null)) return invalid();
-        const list = alloc.alloc(wasi.preview2.EnvVar, len) catch |err| return failure(err);
-        defer alloc.free(list);
-        for (list, 0..) |*v, i| v.* = .{ .key = std.mem.span(keys.?[i]), .value = std.mem.span(vals.?[i]) };
-        h.setEnv(list) catch |err| return failure(err);
-        return null;
-    }
-    export fn wasmz_wasi2_set_cwd(value: ?*Host, path: ?[*:0]const u8) Error {
-        const h = value orelse return invalid();
-        h.setInitialCwd(if (path) |p| std.mem.span(p) else null) catch |err| return failure(err);
-        return null;
-    }
-    export fn wasmz_wasi2_preopen(value: ?*Host, path: ?[*:0]const u8, guest: ?[*:0]const u8, write: c_int) Error {
-        const h = value orelse return invalid();
-        const dir = std.Io.Dir.cwd().openDir(h.io, std.mem.span(path orelse return invalid()), .{ .iterate = true }) catch |err| return failure(err);
-        defer dir.close(h.io);
-        h.preopenDirectory(dir, std.mem.span(guest orelse return invalid()), .{ .write = write != 0 }) catch |err| return failure(err);
-        return null;
-    }
-    export fn wasmz_wasi2_set_permissions(value: ?*Host, dns: c_int, listen: c_int, connect: c_int, http: c_int) Error {
-        const h = value orelse return invalid();
-        h.permissions = .{ .dns = dns != 0, .listen = listen != 0, .connect = connect != 0, .http = http != 0 };
-        return null;
-    }
-    const Read = *const fn (?*anyopaque, [*]u8, usize) callconv(.c) isize;
-    const Write = *const fn (?*anyopaque, [*]const u8, usize) callconv(.c) c_int;
-    const Callbacks = extern struct {
-        ctx: ?*anyopaque,
-        read: ?Read,
-        stdout: ?Write,
-        stderr: ?Write,
-        fn input(ctx: ?*anyopaque, b: []u8) !usize {
-            const cb: *Callbacks = @ptrCast(@alignCast(ctx.?));
-            const n = if (cb.read) |f| f(cb.ctx, b.ptr, b.len) else 0;
-            if (n == 0) return error.EndOfStream;
-            if (n < 0 or n > b.len) return error.ReadFailed;
-            return @intCast(n);
-        }
-        fn output(ctx: ?*anyopaque, b: []const u8) !void {
-            const cb: *Callbacks = @ptrCast(@alignCast(ctx.?));
-            if (cb.stdout) |f| if (f(cb.ctx, b.ptr, b.len) != 0) return error.WriteFailed;
-        }
-        fn diagnostic(ctx: ?*anyopaque, b: []const u8) !void {
-            const cb: *Callbacks = @ptrCast(@alignCast(ctx.?));
-            if (cb.stderr) |f| if (f(cb.ctx, b.ptr, b.len) != 0) return error.WriteFailed;
-        }
-    };
-    export fn wasmz_wasi2_set_stdio(value: ?*Host, cb: ?*Callbacks) Error {
-        const h = value orelse return invalid();
-        h.setStdin(if (cb != null) .{ .ctx = cb, .read_fn = Callbacks.input } else .{});
-        h.setStdout(if (cb != null) .{ .ctx = cb, .write_fn = Callbacks.output } else .{});
-        h.setStderr(if (cb != null) .{ .ctx = cb, .write_fn = Callbacks.diagnostic } else .{});
-        return null;
-    }
-    export fn wasmz_component_instantiate(component: ?*Component, value: ?*Host, out: ?*?*Runtime) Error {
+    export fn wasmz_component_instantiate_with(component: ?*Component, provider: ?*const bridge.Provider, out: ?*?*Runtime) Error {
         const result = out orelse return invalid();
         result.* = null;
         const c = component orelse return invalid();
-        var cfg = (value orelse return invalid()).*;
+        if (provider) |cb| {
+            if (cb.abi_version != bridge.version or cb.struct_size < @sizeOf(bridge.Provider)) return makeErrorKind(ERR_LINK, "incompatible host ABI", .{});
+            if (cb.context == null or cb.check == null or cb.create == null or cb.destroy == null or cb.call == null or cb.drop == null) return makeErrorKind(ERR_LINK, "incomplete host ABI", .{});
+        }
         const r = alloc.create(Runtime) catch |err| return failure(err);
-        r.io = .init(alloc, .{});
-        cfg.io = r.io.io();
+        r.* = .{ .io = .init(alloc, .{}), .instance = undefined };
         var linker: wasmz.ComponentLinker = .{};
-        cfg.addToLinker(&linker);
+        if (provider) |cb| {
+            r.callbacks = cb.*;
+            linker = .{ .verify = Runtime.verify, .host = .{ .context = r, .init = Runtime.init, .deinit = Runtime.deinit, .call = Runtime.call, .drop = Runtime.drop } };
+        }
         var diag: wasmz.component.linker.Diagnostic = .{};
-        r.instance = wasmz.ComponentInstance.init(alloc, cfg.io, c.*, linker, &diag) catch |err| {
+        r.instance = wasmz.ComponentInstance.init(alloc, r.io.io(), c.*, linker, &diag) catch |err| {
             r.io.deinit();
             alloc.destroy(r);
             return makeErrorKind(ERR_LINK, "{s}#{s}: {s}", .{ diag.interface, diag.member, @errorName(err) });
@@ -2695,73 +2535,52 @@ const ComponentApi = struct {
             alloc.destroy(r);
         }
     }
-    export fn wasmz_component_run_command(value: ?*Runtime, status: ?*u8) Error {
-        const r = value orelse return invalid();
-        const out = status orelse return invalid();
-        out.* = wasi.preview2.runCommand(r.instance) catch |err| return failure(err);
-        return null;
+    export fn wasmz_bridge_state(r: *Runtime, owner: *const fn (*anyopaque) callconv(.c) void) ?*anyopaque {
+        if (r.state == null or r.callbacks.?.destroy != owner or r.instance.busy or r.instance.failed or r.delivering) return null;
+        return r.state;
     }
-    const Field = extern struct { name: [*]const u8, name_len: usize, value: [*]const u8, value_len: usize };
-    const Exchange = extern struct {
-        ctx: ?*anyopaque,
-        method: [*:0]const u8,
-        path: [*:0]const u8,
-        authority: ?[*:0]const u8,
-        https: c_int,
-        headers: ?[*]const Field,
-        count: usize,
-        read: ?Read,
-        head: *const fn (?*anyopaque, u16, [*]const Field, usize) callconv(.c) c_int,
-        write: Write,
-        finish: *const fn (?*anyopaque, [*]const Field, usize) callconv(.c) c_int,
-        fn cast(ctx: ?*anyopaque) *Exchange {
-            return @ptrCast(@alignCast(ctx.?));
-        }
-        fn input(ctx: ?*anyopaque, b: []u8) !usize {
-            const x = cast(ctx);
-            const n = if (x.read) |f| f(x.ctx, b.ptr, b.len) else 0;
-            if (n == 0) return error.EndOfStream;
-            if (n < 0 or n > b.len) return error.ReadFailed;
-            return @intCast(n);
-        }
-        fn output(ctx: ?*anyopaque, b: []const u8) !void {
-            const x = cast(ctx);
-            if (x.write(x.ctx, b.ptr, b.len) != 0) return error.WriteFailed;
-        }
-        fn fields(headers: []const std.http.Header) ![]Field {
-            const list = try alloc.alloc(Field, headers.len);
-            for (list, headers) |*dst, h| dst.* = .{ .name = h.name.ptr, .name_len = h.name.len, .value = h.value.ptr, .value_len = h.value.len };
-            return list;
-        }
-        fn start(ctx: ?*anyopaque, status: u16, headers: []const std.http.Header) !void {
-            const x = cast(ctx);
-            const list = try fields(headers);
-            defer alloc.free(list);
-            if (x.head(x.ctx, status, list.ptr, list.len) != 0) return error.WriteFailed;
-        }
-        fn end(ctx: ?*anyopaque, headers: []const std.http.Header) !void {
-            const x = cast(ctx);
-            const list = try fields(headers);
-            defer alloc.free(list);
-            if (x.finish(x.ctx, list.ptr, list.len) != 0) return error.WriteFailed;
-        }
-    };
-    export fn wasmz_component_handle_http(value: ?*Runtime, exchange: ?*Exchange) Error {
-        const r = value orelse return invalid();
-        const x = exchange orelse return invalid();
-        if (x.count > 1024 or (x.count != 0 and x.headers == null)) return invalid();
-        const list = alloc.alloc(std.http.Header, x.count) catch |err| return failure(err);
-        defer alloc.free(list);
-        for (list, 0..) |*h, i| {
-            const field = x.headers.?[i];
-            h.* = .{ .name = field.name[0..field.name_len], .value = field.value[0..field.value_len] };
-        }
-        wasi.preview2.handleHttp(r.instance, .{ .method = std.mem.span(x.method), .path = std.mem.span(x.path), .authority = if (x.authority) |v| std.mem.span(v) else null, .https = x.https != 0, .headers = list, .input = .{ .ctx = x, .read_fn = Exchange.input } }, .{ .ctx = x, .start = Exchange.start, .output = .{ .ctx = x, .write_fn = Exchange.output }, .finish = Exchange.end }) catch |err| return failure(err);
-        return null;
+    export fn wasmz_component_export_name(c: *const Component, index: usize, out: *bridge.Bytes) bool {
+        const keys = c.exports().keys();
+        if (index >= keys.len) return false;
+        out.* = .of(keys[index]);
+        return true;
     }
-    export fn wasmz_wasi2_set_ca_file(value: ?*Host, path: ?[*:0]const u8) Error {
-        const h = value orelse return invalid();
-        h.setCertificateFile(if (path) |p| std.mem.span(p) else null) catch |err| return failure(err);
+    fn resolve(c: Component, iface: bridge.Bytes, name: bridge.Bytes) !*const wasmz.component.plan.Function {
+        const namespace = if (iface.len == 0) c.exports() else blk: {
+            const imp = c.exports().get(iface.slice()) orelse return error.MissingComponentExport;
+            if (imp != .instance) return error.ExpectedInstance;
+            break :blk imp.instance;
+        };
+        const f = namespace.get(name.slice()) orelse return error.MissingComponentExport;
+        if (f != .func) return error.ExpectedFunction;
+        return f.func;
+    }
+    export fn wasmz_bridge_validate(c: *const Component, iface: bridge.Bytes, name: bridge.Bytes, expected: bridge.Bytes) bool {
+        const f = resolve(c.*, iface, name) catch return false;
+        var temp = std.heap.ArenaAllocator.init(alloc);
+        defer temp.deinit();
+        const sig = bridge.signature(temp.allocator(), .{ .func = .{ .id = 0, .signature = f.signature } }) catch return false;
+        return std.mem.eql(u8, sig, expected.slice());
+    }
+    export fn wasmz_bridge_component(r: *Runtime) *const Component {
+        return &r.instance.component;
+    }
+    export fn wasmz_component_call(value: ?*Runtime, iface: bridge.Bytes, name: bridge.Bytes, args: ?[*]const bridge.Value, n: usize, sink: ?bridge.Sink, context: ?*anyopaque) Error {
+        const r = value orelse return invalid();
+        if (r.delivering or r.instance.busy or r.instance.failed) return failure(error.CannotEnterComponent);
+        const f = resolve(r.instance.component, iface, name) catch |err| return failure(err);
+        if (n != f.signature.params.len) return failure(error.ArgumentCountMismatch);
+        var temp = std.heap.ArenaAllocator.init(alloc);
+        defer temp.deinit();
+        const a = temp.allocator();
+        const values = bridge.Value.unpack(a, args, n, 0) catch |err| return failure(err);
+        const result = r.instance.call(a, f, values) catch |err| return failure(err);
+        if (sink) |send| {
+            r.delivering = true;
+            defer r.delivering = false;
+            const output = bridge.Value.from(a, result) catch |err| return failure(err);
+            if (send(context, &output) != 0) return failure(error.ResultCallbackFailed);
+        }
         return null;
     }
 };
