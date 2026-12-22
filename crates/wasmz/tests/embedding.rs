@@ -1,8 +1,11 @@
+#[cfg(feature = "wasi")]
 use std::fs;
+#[cfg(feature = "wasi")]
+use wasmz::WasiHost;
 use std::sync::atomic::{AtomicI32, Ordering};
 use wasmz::{
     Engine, ErrorKind, Global, Instance, Linker, Memory, Module, Store, Table, TableEntry,
-    TableHostFunc, Val, ValKind, WasiHost, validate,
+    TableHostFunc, Val, ValKind, validate,
 };
 
 const ADD_MODULE: &[u8] = &[
@@ -221,6 +224,7 @@ fn shared_memory_global_table_and_host_table_func() {
 }
 
 #[test]
+#[cfg(feature = "wasi")]
 fn wasi_host_args_env_preopen_and_return_on_exit() {
     let dir = std::env::temp_dir().join("wasmz_rust_wasi_test");
     let _ = fs::remove_dir_all(&dir);

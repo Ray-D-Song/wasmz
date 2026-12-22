@@ -19,7 +19,7 @@ use wasmz_sys::{
     wasmz_instance_export_memory, wasmz_instance_export_table, wasmz_instance_func_sig,
     wasmz_instance_id, wasmz_instance_initialize, wasmz_instance_memory,
     wasmz_instance_memory_grow, wasmz_instance_memory_size, wasmz_instance_memory64,
-    wasmz_instance_new_with_linker, wasmz_instance_run_start, wasmz_linker_add_wasi,
+    wasmz_instance_new_with_linker, wasmz_instance_run_start,
     wasmz_linker_define_func, wasmz_linker_define_global_handle, wasmz_linker_define_memory,
     wasmz_linker_define_table, wasmz_linker_delete, wasmz_linker_new, wasmz_memory_clone,
     wasmz_memory_data, wasmz_memory_data_len, wasmz_memory_delete, wasmz_memory_grow,
@@ -31,7 +31,10 @@ use wasmz_sys::{
     wasmz_table_identity, wasmz_table_len, wasmz_table_max, wasmz_table_new,
     wasmz_table_set_externref, wasmz_table_set_host_func, wasmz_table_set_instance_func,
     wasmz_table_set_null, wasmz_val_kind_t, wasmz_val_t, wasmz_validate, wasmz_validate_with_engine,
-    wasmz_wasi_host_add_preopen, wasmz_wasi_host_delete, wasmz_wasi_host_exit_code,
+};
+#[cfg(feature = "wasi")]
+use wasmz_sys::{
+    wasmz_linker_add_wasi, wasmz_wasi_host_add_preopen, wasmz_wasi_host_delete, wasmz_wasi_host_exit_code,
     wasmz_wasi_host_new, wasmz_wasi_host_set_args, wasmz_wasi_host_set_env,
     wasmz_wasi_host_set_return_on_exit, wasmz_wasi_host_set_stdio_fds,
 };
@@ -735,10 +738,12 @@ impl Drop for Table {
 }
 
 /// WASI Preview 1 host instance attached to a `Linker`.
+#[cfg(feature = "wasi")]
 pub struct WasiHost {
     ptr: *mut sys::wasmz_wasi_host_t,
 }
 
+#[cfg(feature = "wasi")]
 impl WasiHost {
     pub fn new() -> Result<Self> {
         let ptr = unsafe { wasmz_wasi_host_new() };
@@ -833,6 +838,7 @@ impl WasiHost {
     }
 }
 
+#[cfg(feature = "wasi")]
 impl Drop for WasiHost {
     fn drop(&mut self) {
         unsafe { wasmz_wasi_host_delete(self.ptr) };
@@ -1137,6 +1143,7 @@ impl Linker {
         Ok(())
     }
 
+    #[cfg(feature = "wasi")]
     pub fn add_wasi(&mut self, wasi: &mut WasiHost) -> Result<()> {
         let err = unsafe { wasmz_linker_add_wasi(self.ptr, wasi.ptr) };
         if !err.is_null() {
@@ -1385,4 +1392,6 @@ impl Drop for Instance {
 }
 
 mod component;
-pub use component::{Component, ComponentInstance, HttpRequest, HttpResponse, Wasi2Host};
+pub use component::{Component, ComponentInstance};
+#[cfg(feature = "wasi")]
+pub use component::{HttpRequest, HttpResponse, Wasi2Host};

@@ -3,8 +3,23 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    let wasi = cfg!(feature = "wasi");
+    if cfg!(feature = "dynamic") {
+        println!("cargo:rerun-if-env-changed=WASMZ_SDK");
+        let sdk = PathBuf::from(env::var_os("WASMZ_SDK").expect("dynamic linking requires WASMZ_SDK"))
+            .canonicalize().expect("invalid WASMZ_SDK path");
+        let lib = sdk.join("lib");
+        assert!(lib.is_dir(), "missing SDK lib directory");
+        println!("cargo:rustc-link-search=native={}", lib.display());
+        if wasi {
+            println!("cargo:rustc-link-lib=dylib=wasmz-wasi");
+        }
+        println!("cargo:rustc-link-lib=dylib=wasmz-engine");
+        return;
+    }
     let wasmz_root = locate_wasmz_root();
     rerun_if_changed(&wasmz_root);
+    println!("cargo:rerun-if-changed={}", wasmz_root.join("include").display());
 
     if Command::new("zig").arg("version").output().is_err() {
         panic!(
@@ -23,7 +38,7 @@ fn main() {
     });
 
     let mut zig = Command::new("zig");
-    zig.args(["build", "static-lib", &format!("-Doptimize={zig_optimize}"), "--prefix"])
+    zig.args(["build", if wasi { "static-lib" } else { "engine-static" }, &format!("-Doptimize={zig_optimize}"), "--prefix"])
         .arg(&out_prefix);
     if let Some(target) = zig_target() {
         zig.arg(format!("-Dtarget={target}"));
@@ -40,7 +55,7 @@ fn main() {
 
     let lib_dir = out_prefix.join("lib");
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
-    println!("cargo:rustc-link-lib=static=wasmz");
+    println!("cargo:rustc-link-lib=static={}", if wasi { "wasmz" } else { "wasmz-engine" });
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os != "windows" {

@@ -11,3 +11,7 @@ publish = false
 
 [build-dependencies]
 
+[features]
+default = ["wasi"]
+wasi = []
+dynamic = []

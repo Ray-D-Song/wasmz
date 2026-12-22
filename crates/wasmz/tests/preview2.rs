@@ -1,3 +1,4 @@
+#![cfg(feature = "wasi")]
 use wasmz::{Component, Engine, Wasi2Host};
 #[test]
 fn command_exit_and_dependencies() {

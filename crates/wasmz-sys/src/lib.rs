@@ -196,6 +196,7 @@ unsafe extern "C" {
         field_name: *const c_char,
         table: *mut wasmz_table_t,
     ) -> *mut wasmz_error_t;
+    #[cfg(feature = "wasi")]
     pub fn wasmz_linker_add_wasi(
         linker: *mut wasmz_linker_t,
         wasi: *mut wasmz_wasi_host_t,
@@ -327,34 +328,42 @@ unsafe extern "C" {
         out_prev_len: *mut u32,
     ) -> c_int;
 
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi_host_new() -> *mut wasmz_wasi_host_t;
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi_host_delete(wasi: *mut wasmz_wasi_host_t);
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi_host_set_args(
         wasi: *mut wasmz_wasi_host_t,
         args: *const *const c_char,
         count: usize,
     ) -> *mut wasmz_error_t;
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi_host_set_env(
         wasi: *mut wasmz_wasi_host_t,
         keys: *const *const c_char,
         values: *const *const c_char,
         count: usize,
     ) -> *mut wasmz_error_t;
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi_host_add_preopen(
         wasi: *mut wasmz_wasi_host_t,
         guest_path: *const c_char,
         host_path: *const c_char,
     ) -> *mut wasmz_error_t;
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi_host_set_stdio_fds(
         wasi: *mut wasmz_wasi_host_t,
         stdin_fd: i32,
         stdout_fd: i32,
         stderr_fd: i32,
     );
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi_host_set_return_on_exit(
         wasi: *mut wasmz_wasi_host_t,
         return_on_exit: c_int,
     );
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi_host_exit_code(
         wasi: *const wasmz_wasi_host_t,
         out_code: *mut u32,
@@ -381,29 +390,36 @@ unsafe extern "C" {
         out: *mut *mut wasmz_component_t,
     ) -> *mut wasmz_error_t;
     pub fn wasmz_component_delete(c: *mut wasmz_component_t);
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi2_host_new() -> *mut wasmz_wasi2_host_t;
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi2_host_delete(h: *mut wasmz_wasi2_host_t);
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi2_set_args(
         h: *mut wasmz_wasi2_host_t,
         args: *const *const c_char,
         n: usize,
     ) -> *mut wasmz_error_t;
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi2_set_env(
         h: *mut wasmz_wasi2_host_t,
         keys: *const *const c_char,
         vals: *const *const c_char,
         n: usize,
     ) -> *mut wasmz_error_t;
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi2_set_cwd(
         h: *mut wasmz_wasi2_host_t,
         path: *const c_char,
     ) -> *mut wasmz_error_t;
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi2_preopen(
         h: *mut wasmz_wasi2_host_t,
         path: *const c_char,
         guest: *const c_char,
         write: c_int,
     ) -> *mut wasmz_error_t;
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi2_set_permissions(
         h: *mut wasmz_wasi2_host_t,
         dns: c_int,
@@ -411,16 +427,19 @@ unsafe extern "C" {
         connect: c_int,
         http: c_int,
     ) -> *mut wasmz_error_t;
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi2_set_stdio(
         h: *mut wasmz_wasi2_host_t,
         cb: *mut wasmz_wasi2_stdio_t,
     ) -> *mut wasmz_error_t;
+    #[cfg(feature = "wasi")]
     pub fn wasmz_component_instantiate(
         c: *mut wasmz_component_t,
         h: *mut wasmz_wasi2_host_t,
         out: *mut *mut wasmz_component_instance_t,
     ) -> *mut wasmz_error_t;
     pub fn wasmz_component_instance_delete(i: *mut wasmz_component_instance_t);
+    #[cfg(feature = "wasi")]
     pub fn wasmz_component_run_command(
         i: *mut wasmz_component_instance_t,
         status: *mut u8,
@@ -448,12 +467,58 @@ pub struct wasmz_wasi2_http_t {
     pub finish: unsafe extern "C" fn(*mut c_void, *const wasmz_wasi2_field_t, usize) -> c_int,
 }
 unsafe extern "C" {
+    #[cfg(feature = "wasi")]
     pub fn wasmz_component_handle_http(
         i: *mut wasmz_component_instance_t,
         x: *mut wasmz_wasi2_http_t,
     ) -> *mut wasmz_error_t;
+    #[cfg(feature = "wasi")]
     pub fn wasmz_wasi2_set_ca_file(
         h: *mut wasmz_wasi2_host_t,
         path: *const c_char,
     ) -> *mut wasmz_error_t;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct wasmz_bytes_t {
+    pub ptr: *const u8,
+    pub len: usize,
+}
+#[repr(C)]
+pub struct wasmz_value_t {
+    pub kind: u32,
+    pub tag: u32,
+    pub number: u64,
+    pub bytes: wasmz_bytes_t,
+    pub items: *const wasmz_value_t,
+    pub count: usize,
+}
+pub type wasmz_result_sink_t = unsafe extern "C" fn(*mut c_void, *const wasmz_value_t) -> c_int;
+#[repr(C)]
+pub struct wasmz_provider_t {
+    pub abi_version: u32,
+    pub struct_size: u32,
+    pub context: *mut c_void,
+    pub check: unsafe extern "C" fn(*mut c_void, wasmz_bytes_t, wasmz_bytes_t, wasmz_bytes_t, *mut u32) -> c_int,
+    pub create: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    pub destroy: unsafe extern "C" fn(*mut c_void),
+    pub call: unsafe extern "C" fn(*mut c_void, u32, *const wasmz_value_t, usize, wasmz_result_sink_t, *mut c_void) -> c_int,
+    pub drop: unsafe extern "C" fn(*mut c_void, wasmz_bytes_t, u32, bool) -> c_int,
+}
+unsafe extern "C" {
+    pub fn wasmz_component_instantiate_with(
+        c: *mut wasmz_component_t, provider: *const wasmz_provider_t,
+        out: *mut *mut wasmz_component_instance_t,
+    ) -> *mut wasmz_error_t;
+    pub fn wasmz_component_call(
+        instance: *mut wasmz_component_instance_t, interface_name: wasmz_bytes_t, name: wasmz_bytes_t,
+        args: *const wasmz_value_t, count: usize, sink: Option<wasmz_result_sink_t>, context: *mut c_void,
+    ) -> *mut wasmz_error_t;
+    pub fn wasmz_component_export_name(c: *const wasmz_component_t, index: usize, out: *mut wasmz_bytes_t) -> bool;
+    pub fn wasmz_engine_new_config(limit: u64, legacy: bool, eager: bool, validate: bool) -> *mut wasmz_engine_t;
+    pub fn wasmz_module_export_bytes(m: *const wasmz_module_t, index: usize, out: *mut wasmz_bytes_t) -> bool;
+    pub fn wasmz_instance_set_trace(i: *mut wasmz_instance_t, enabled: bool);
+    pub fn wasmz_instance_print_mem_stats(i: *mut wasmz_instance_t);
+    pub fn wasmz_context_is_memory64(ctx: *mut c_void) -> bool;
 }

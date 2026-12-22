@@ -10,5 +10,10 @@ readme = "README.md"
 publish = false
 
 [dependencies]
-wasmz-sys = { path = "../wasmz-sys", version = "0.2.0" }
+wasmz-sys = { default-features = false, path = "../wasmz-sys", version = "0.2.1" }
 
+
+[features]
+default = ["wasi"]
+wasi = ["wasmz-sys/wasi"]
+dynamic = ["wasmz-sys/dynamic"]
