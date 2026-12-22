@@ -1,8 +1,8 @@
 #[cfg(feature = "wasi")]
 use std::fs;
+use std::sync::atomic::{AtomicI32, Ordering};
 #[cfg(feature = "wasi")]
 use wasmz::WasiHost;
-use std::sync::atomic::{AtomicI32, Ordering};
 use wasmz::{
     Engine, ErrorKind, Global, Instance, Linker, Memory, Module, Store, Table, TableEntry,
     TableHostFunc, Val, ValKind, validate,
@@ -140,12 +140,12 @@ fn trappable_host_func_and_reentrancy() {
         .unwrap();
 
     let inst = Instance::new(&store, &module, Some(&linker)).unwrap();
-    let res = inst
-        .call("call", &[Val::I32(10)], &[ValKind::I32])
-        .unwrap();
+    let res = inst.call("call", &[Val::I32(10)], &[ValKind::I32]).unwrap();
     assert_eq!(res, vec![Val::I32(15)]);
 
-    let trap_err = inst.call("call", &[Val::I32(-1)], &[ValKind::I32]).unwrap_err();
+    let trap_err = inst
+        .call("call", &[Val::I32(-1)], &[ValKind::I32])
+        .unwrap_err();
     assert_eq!(trap_err.kind(), ErrorKind::HostTrap);
     assert!(trap_err.message().contains("boom_js_sentinel"));
 }
@@ -186,7 +186,10 @@ fn shared_memory_global_table_and_host_table_func() {
     )
     .unwrap();
     assert!(tbl.set_host_func(0, &thf));
-    assert!(matches!(tbl.get_entry(0), Some(TableEntry::Func { raw: 99, .. })));
+    assert!(matches!(
+        tbl.get_entry(0),
+        Some(TableEntry::Func { raw: 99, .. })
+    ));
 
     // Guest imports env.m, env.g, env.t; exports call_tbl(idx, arg), get_g(), set_g(v)
     let wasm: &[u8] = &[

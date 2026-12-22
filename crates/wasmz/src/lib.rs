@@ -19,24 +19,25 @@ use wasmz_sys::{
     wasmz_instance_export_memory, wasmz_instance_export_table, wasmz_instance_func_sig,
     wasmz_instance_id, wasmz_instance_initialize, wasmz_instance_memory,
     wasmz_instance_memory_grow, wasmz_instance_memory_size, wasmz_instance_memory64,
-    wasmz_instance_new_with_linker, wasmz_instance_run_start,
-    wasmz_linker_define_func, wasmz_linker_define_global_handle, wasmz_linker_define_memory,
-    wasmz_linker_define_table, wasmz_linker_delete, wasmz_linker_new, wasmz_memory_clone,
-    wasmz_memory_data, wasmz_memory_data_len, wasmz_memory_delete, wasmz_memory_grow,
-    wasmz_memory_grow_seq, wasmz_memory_identity, wasmz_memory_is_64, wasmz_memory_is_shared,
-    wasmz_memory_max, wasmz_memory_min, wasmz_memory_new, wasmz_memory_pages, wasmz_module_delete,
-    wasmz_module_new, wasmz_store_delete, wasmz_store_new, wasmz_table_clone, wasmz_table_delete,
+    wasmz_instance_new_with_linker, wasmz_instance_run_start, wasmz_linker_define_func,
+    wasmz_linker_define_global_handle, wasmz_linker_define_memory, wasmz_linker_define_table,
+    wasmz_linker_delete, wasmz_linker_new, wasmz_memory_clone, wasmz_memory_data,
+    wasmz_memory_data_len, wasmz_memory_delete, wasmz_memory_grow, wasmz_memory_grow_seq,
+    wasmz_memory_identity, wasmz_memory_is_64, wasmz_memory_is_shared, wasmz_memory_max,
+    wasmz_memory_min, wasmz_memory_new, wasmz_memory_pages, wasmz_module_delete, wasmz_module_new,
+    wasmz_store_delete, wasmz_store_new, wasmz_table_clone, wasmz_table_delete,
     wasmz_table_elem_kind, wasmz_table_get_entry, wasmz_table_grow, wasmz_table_grow_host_func,
     wasmz_table_grow_instance_func, wasmz_table_host_func_delete, wasmz_table_host_func_new,
     wasmz_table_identity, wasmz_table_len, wasmz_table_max, wasmz_table_new,
     wasmz_table_set_externref, wasmz_table_set_host_func, wasmz_table_set_instance_func,
-    wasmz_table_set_null, wasmz_val_kind_t, wasmz_val_t, wasmz_validate, wasmz_validate_with_engine,
+    wasmz_table_set_null, wasmz_val_kind_t, wasmz_val_t, wasmz_validate,
+    wasmz_validate_with_engine,
 };
 #[cfg(feature = "wasi")]
 use wasmz_sys::{
-    wasmz_linker_add_wasi, wasmz_wasi_host_add_preopen, wasmz_wasi_host_delete, wasmz_wasi_host_exit_code,
-    wasmz_wasi_host_new, wasmz_wasi_host_set_args, wasmz_wasi_host_set_env,
-    wasmz_wasi_host_set_return_on_exit, wasmz_wasi_host_set_stdio_fds,
+    wasmz_linker_add_wasi, wasmz_wasi_host_add_preopen, wasmz_wasi_host_delete,
+    wasmz_wasi_host_exit_code, wasmz_wasi_host_new, wasmz_wasi_host_set_args,
+    wasmz_wasi_host_set_env, wasmz_wasi_host_set_return_on_exit, wasmz_wasi_host_set_stdio_fds,
 };
 
 /// Coarse category of an error returned by wasmz.
@@ -538,7 +539,8 @@ impl TableHostFunc {
         tag: u64,
         func: TrappableHostFunc,
     ) -> Result<Self> {
-        let param_kinds: Vec<wasmz_val_kind_t> = params.iter().copied().map(ValKind::to_c).collect();
+        let param_kinds: Vec<wasmz_val_kind_t> =
+            params.iter().copied().map(ValKind::to_c).collect();
         let result_kinds: Vec<wasmz_val_kind_t> =
             results.iter().copied().map(ValKind::to_c).collect();
         let data = Box::new(TrappableHostFuncData {
@@ -1099,8 +1101,9 @@ impl Linker {
             kind: ErrorKind::Unknown,
             message: e.to_string(),
         })?;
-        let err =
-            unsafe { wasmz_linker_define_memory(self.ptr, module.as_ptr(), name.as_ptr(), mem.ptr) };
+        let err = unsafe {
+            wasmz_linker_define_memory(self.ptr, module.as_ptr(), name.as_ptr(), mem.ptr)
+        };
         if !err.is_null() {
             return Err(Error::from_ptr(err));
         }

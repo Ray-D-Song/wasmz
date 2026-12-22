@@ -56,7 +56,7 @@ if __name__ == "__main__":
         check(name, "abc")
     check("exit-code", status=7)
     with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
-        check("filesystem", "write", ["--dir", a + "::/sandbox"], ["--dir", b + "::/sandbox"])
+        check("filesystem", "write", ["-S", "http=y", "--dir", a + "::/sandbox"], ["--dir", b + "::/sandbox"])
     for family in ("v4", "v6"):
         check("network", family, ["-S", "inherit-network=y", "-S", "allow-ip-name-lookup=y"],
               ["--allow-connect", "--allow-listen", "--allow-dns"])
