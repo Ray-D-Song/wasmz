@@ -427,6 +427,55 @@ zig build clib
 gcc -o myapp myapp.c -Lzig-out/lib -lwasmz -Izig-out/include
 ```
 
+## Split libraries
+
+Use `wasmz_engine.h` and `-lwasmz-engine` for pure computation. Add
+`wasmz_wasi.h` and link `-lwasmz-wasi -lwasmz-engine` for a WASI guest. The
+`wasmz.h` umbrella includes both. On Windows define `WASMZ_SHARED` and link
+the corresponding import libraries. Keep one linkage model per process.
+Loading the combined and split libraries together can bind a handle to the
+wrong implementation.
+
+On Linux, starting from the checkout with an SDK at `zig-out/sdk`, try the
+following examples. They use a relative loader path so you can move the SDK.
+
+```sh
+sdk=zig-out/sdk
+cc -I"$sdk/include" "$sdk/examples/engine.c" -L"$sdk/lib" -lwasmz-engine \
+  -Wl,-rpath,'$ORIGIN/../lib' -o "$sdk/bin/engine"
+"$sdk/bin/engine" tests/wasi/preview2/composed.wasm
+cc -I"$sdk/include" "$sdk/examples/command.c" -L"$sdk/lib" -lwasmz-wasi -lwasmz-engine \
+  -Wl,-rpath,'$ORIGIN/../lib' -o "$sdk/bin/command"
+"$sdk/bin/command" tests/wasi/preview2/command.wasm
+```
+
+For macOS use `@loader_path/../lib` as the executable rpath. An existing
+0.2.0 client can continue to use the combined `zig build clib` library. To
+switch to the SDK, relink the client. Copy all three headers when updating
+an installed include directory.
+
+### Components
+
+Compile with `wasmz_component_new`. A pure component takes a null provider in
+`wasmz_component_instantiate_with`. Unresolved host imports produce a link
+error. Use `wasmz_component_export_name` for length-delimited names and
+`wasmz_component_call` with an empty interface for top-level functions.
+The engine owns component and instance handles and releases them through
+`wasmz_component_delete` and `wasmz_component_instance_delete`.
+
+`wasmz_value_t` carries numbers as raw bits, strings and byte lists as a byte
+view, and lists, tuples and records as ordered items. A tagged value carries
+its discriminant and zero or one item. Resource values carry a type name,
+representation and borrow bit. Result sinks run synchronously. Copy any
+retained bytes and nested items before returning. A sink must return zero
+on success and must never re-enter or delete the active instance.
+
+The provider table has a version and byte size. The SDK validates both before
+registration. Keep provider code loaded until the last instance is destroyed.
+Use matching engine and WASI builds from one SDK. The internal
+`wasmz_bridge_*` entry points are reserved for communication between these
+libraries. Clients should use the public headers.
+
 ## Thread Safety
 
 - **Engine** — Reference counting is thread-safe. Do not access the same engine instance concurrently.

@@ -7,14 +7,35 @@ Builds `libwasmz` via Zig (`zig build static-lib`) and exposes the C API as safe
 The wasmz sources are built from the same Git checkout as these bindings. Set
 `WASMZ_ROOT` to point at another checkout explicitly when developing locally.
 
+## Linking
+
+The default features build the combined static library. Disable default
+features to omit WASI. Enable `dynamic` to link against an installed SDK.
+The SDK must match the target, architecture and version. Set `WASMZ_SDK` to
+the directory containing `lib/` and `include/`. When deploying, arrange for
+the operating system to find the required shared libraries.
+
+```sh
+export WASMZ_SDK="$PWD/zig-out/sdk"
+export LD_LIBRARY_PATH="$WASMZ_SDK/lib"
+cargo test --workspace --features dynamic
+cargo test --workspace --no-default-features --features dynamic
+cargo test --workspace --no-default-features
+```
+
+On macOS use an application rpath or `DYLD_LIBRARY_PATH`. On Windows put the
+DLLs beside the application or add the SDK's `bin` to `PATH`. The
+`instantiate_pure()` and `call_number()` methods work without the `wasi`
+feature. See the pure component test in `crates/wasmz/tests/pure.rs`.
+
 ## Requirements
 
-- Zig 0.17
+- Zig 0.17 for static builds or an installed SDK for dynamic linking
 
 ## Usage
 
 ```rust
-use wasmz_sys::{Engine, Instance, Linker, Module, Store, Val, ValKind};
+use wasmz::{Engine, Instance, Module, Store, Val, ValKind};
 
 let engine = Engine::new().unwrap();
 let store = Store::new(&engine).unwrap();

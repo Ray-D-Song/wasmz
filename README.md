@@ -167,7 +167,19 @@ pub fn main() !void {
 
 ## C API
 
-Build the shared library:
+For a pure Core Wasm or Component Model application, link `wasmz-engine`.
+For Preview 1 or Preview 2, also link `wasmz-wasi`. The [SDK packages](https://github.com/Ray-D-Song/wasmz/releases)
+include headers, libraries, C examples and a dynamically linked CLI. The regular
+CLI downloads remain self-contained.
+
+```bash
+zig build sdk -Doptimize=safe --prefix zig-out/sdk
+zig-out/sdk/bin/wasmz tests/wasi/preview2/command.wasm --args sdk
+```
+
+See [SDK installation](docs/src/installation.md#native-sdk) and
+[linking examples](docs/src/c-api.md#split-libraries). Existing clients can
+keep using the combined library with the following command.
 
 ```bash
 make clib
@@ -175,7 +187,7 @@ make clib
 
 Output:
 - `zig-out/lib/libwasmz.{so,dylib,dll}`
-- `zig-out/include/wasmz.h`
+- `zig-out/include/{wasmz.h,wasmz_engine.h,wasmz_wasi.h}`
 
 ## Documentation
 

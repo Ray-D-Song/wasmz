@@ -171,6 +171,19 @@ fn onExit(code: u32, ctx: ?*anyopaque) void {
 wasi_host.setOnExit(onExit, &my_context);
 ```
 
+## Linking a native host
+
+With the [native SDK](installation.md#native-sdk), link both WASI and the
+engine. In Preview 1, create a `wasmz_wasi_host_t`, configure arguments and
+preopens, then call `wasmz_linker_add_wasi(linker, host)` before
+`wasmz_instance_new_with_linker`. Keep the host alive while callbacks can run.
+For embedding, set `wasmz_wasi_host_set_return_on_exit(host, 1)` and consult
+`wasmz_wasi_host_exit_code` after an exit. See `tests/capi/preview1.c`.
+
+In Preview 2 use `wasmz_component_instantiate` with an explicit WASI host.
+The engine-only entry point accepts components without host imports. Existing
+combined-library clients can keep their current symbol names and call sequence.
+
 ## Preview 2
 
 The CLI detects the binary header. Components use a separate linker and
@@ -296,6 +309,7 @@ zig build
 python3 tests/wasi/preview2/compare.py
 python3 scripts/component-spec.py /path/to/wasm-tools-1.264.0/tests/cli/component-model
 scripts/wasi-coverage.sh
+scripts/wasi-coverage.sh --shared
 ```
 
 The spec runner checks default binary component validation cases from the

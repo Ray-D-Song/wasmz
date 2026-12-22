@@ -38,6 +38,38 @@ These scripts install the latest stable GitHub release by default, and also supp
 - **Git** - For cloning the repository
 - **make** - For build commands
 
+## Native SDK
+
+The default installers download one CLI executable. For embedding, select a
+`wasmz-v0.2.1-sdk-<platform>` archive on the [release page](https://github.com/Ray-D-Song/wasmz/releases/tag/v0.2.1).
+
+| Platform | Archive suffix | Deployment |
+| --- | --- | --- |
+| Linux | `linux-x86_64-gnu.tar.gz`, `linux-arm64-gnu.tar.gz` | glibc 2.28 or later, shared libraries in `lib/` |
+| macOS | `macos-x86_64.tar.gz`, `macos-arm64.tar.gz` | dylibs in `lib/` |
+| Windows | `windows-x86_64.zip`, `windows-arm64.zip` | DLLs beside the executable in `bin/`, import libraries in `lib/` |
+
+Keep the SDK's `bin/` and `lib/` directories together when moving it. Check
+`VERSION` and run `sha256sum -c SHA256SUMS` in the extracted directory on Linux.
+This verifies file integrity against the bundled manifest. The separate Linux
+CLI downloads still use musl. Host features depend on the operating system.
+Linux implements the native socket backend.
+
+Build from a checkout using a separate prefix for the shared CLI. The CLI
+filename is the same as the standalone build.
+
+```sh
+zig build sdk -Doptimize=safe --prefix zig-out/sdk
+zig-out/sdk/bin/wasmz tests/wasi/preview2/command.wasm --args sdk
+```
+
+`zig build engine-lib` installs just the engine and its header.
+`zig build wasi-lib` adds the WASI library and its header. `zig build cli-shared`
+also builds the dynamic CLI. `zig build sdk` includes the umbrella header,
+examples and license. The packaging script adds the release version and checksums.
+For static embedding, use `engine-static` or the combined `static-lib`.
+Zig consumers can continue importing just `wasmz` or add the `wasi` module.
+
 ## Build from Source
 
 ```bash
