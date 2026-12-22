@@ -36,16 +36,16 @@ test "preview1 args and env write guest memory correctly" {
     });
     defer module.deinit();
 
-    var globals = [_]core.Global{};
+    var globals = [_]*core.Global{};
     const memory = try testing.allocator.alloc(u8, 128);
     defer testing.allocator.free(memory);
     @memset(memory, 0);
-    const tables = [_][]const u32{};
+    var guest_memory = core.Memory.initBorrowed(memory);
     var host_instance = wasmz.HostInstance{
         .module = &module,
         .globals = globals[0..],
-        .memory = memory,
-        .tables = tables[0..],
+        .memory = &guest_memory,
+        .tables = &.{},
     };
 
     var ctx = HostContext.init(&store, &host_instance, &host);
@@ -84,7 +84,11 @@ test "preview1 clock and fd_write use host implementations" {
     defer sink.deinit(testing.allocator);
 
     const Sink = struct {
-        fn write(ctx: ?*anyopaque, bytes: []const u8) host_mod.fd_io.WriteError!void {
+        fn writev(ctx: ?*anyopaque, slices: []const []const u8) error{Io}!void {
+            for (slices) |bytes| try write(ctx, bytes);
+        }
+
+        fn write(ctx: ?*anyopaque, bytes: []const u8) error{Io}!void {
             var list: *std.ArrayList(u8) = @ptrCast(@alignCast(ctx.?));
             list.appendSlice(testing.allocator, bytes) catch return error.Io;
         }
@@ -92,7 +96,7 @@ test "preview1 clock and fd_write use host implementations" {
 
     var host = host_mod.Host.init(testing.allocator, std.Io.Threaded.global_single_threaded.io());
     defer host.deinit();
-    host.setStdout(.{ .ctx = &sink, .write_fn = Sink.write });
+    host.setStdout(.{ .ctx = &sink, .write_fn = Sink.write, .writev_fn = Sink.writev });
     host.setRealtimeClock(.{ .ctx = null, .now_fn = struct {
         fn now(_: ?*anyopaque) u64 {
             return 1234;
@@ -113,16 +117,16 @@ test "preview1 clock and fd_write use host implementations" {
     });
     defer module.deinit();
 
-    var globals = [_]core.Global{};
+    var globals = [_]*core.Global{};
     const memory = try testing.allocator.alloc(u8, 128);
     defer testing.allocator.free(memory);
     @memset(memory, 0);
-    const tables = [_][]const u32{};
+    var guest_memory = core.Memory.initBorrowed(memory);
     var host_instance = wasmz.HostInstance{
         .module = &module,
         .globals = globals[0..],
-        .memory = memory,
-        .tables = tables[0..],
+        .memory = &guest_memory,
+        .tables = &.{},
     };
     var ctx = HostContext.init(&store, &host_instance, &host);
     var results = [_]RawVal{RawVal.from(@as(i32, -1))};
@@ -164,12 +168,8 @@ test "preview1 linker only registers implemented imports" {
         0x7f, 0x02, 0x25, 0x01, 0x16, 'w',  'a',  's',
         'i',  '_',  's',  'n',  'a',  'p',  's',  'h',
         'o',  't',  '_',  'p',  'r',  'e',  'v',  'i',
-        'e',  'w',  '1',  0x0a, 'r',  'a',  'n',  'd',
-        'o',  'm',  '_',  'g',  'e',  't',  0x00, 0x00,
-        0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03,
-        'r',  'u',  'n',  0x00, 0x01, 0x0a, 0x08, 0x01,
-        0x06, 0x00, 0x41, 0x00, 0x41, 0x00, 0x10, 0x00,
-        0x0b,
+        'e',  'w',  '1',  0x0a, 'a',  'b',  's',  'e',
+        'n',  't',  '_',  'g',  'e',  't',  0x00, 0x00,
     };
 
     var arc = try wasmz.Module.compileArc(engine, &wasm);
@@ -218,16 +218,16 @@ test "preview1 file operations" {
     });
     defer module.deinit();
 
-    var globals = [_]core.Global{};
+    var globals = [_]*core.Global{};
     const memory = try testing.allocator.alloc(u8, 4096);
     defer testing.allocator.free(memory);
     @memset(memory, 0);
-    const tables = [_][]const u32{};
+    var guest_memory = core.Memory.initBorrowed(memory);
     var host_instance = wasmz.HostInstance{
         .module = &module,
         .globals = globals[0..],
-        .memory = memory,
-        .tables = tables[0..],
+        .memory = &guest_memory,
+        .tables = &.{},
     };
     var ctx = HostContext.init(&store, &host_instance, &host);
     var results = [_]RawVal{RawVal.from(@as(i32, -1))};
@@ -246,7 +246,7 @@ test "preview1 file operations" {
     };
     const raw_prestat = try ctx.readValue(0, u64);
     const prestat: Prestat = @as(*const Prestat, @ptrCast(&raw_prestat)).*;
-    try testing.expectEqual(@as(u32, 1), prestat.pr_type.tag);
+    try testing.expectEqual(@as(u32, 0), prestat.pr_type.tag);
     try testing.expectEqual(@as(u32, 1), prestat.u.dir.pr_len);
 
     const fd_fdstat_get_func = linker.get(types.module_name, "fd_fdstat_get").?;

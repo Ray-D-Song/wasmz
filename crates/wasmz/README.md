@@ -28,3 +28,22 @@ let result = instance
 Note that `Instance` borrows the `Store` it was created from, so drop it before
 the store. `call` takes the expected result kinds because wasmz writes each
 result back into a slot tagged with the kind the caller asked for.
+## WASI Preview 2
+
+```rust
+let engine = wasmz::Engine::new()?;
+let component = wasmz::Component::compile(&engine, bytes)?;
+let mut host = wasmz::Wasi2Host::new()?;
+host.set_args(&["command", "abc"])?;
+let mut instance = component.instantiate(&mut host)?;
+let status = instance.run_command()?;
+```
+
+The instance borrows the host exclusively. For a proxy pass an
+`HttpRequest` with a mutable reader and a separate mutable writer to
+`instance.handle_http(request, &mut output)`. The result contains the status,
+headers and trailers. See `crates/wasmz/tests/preview2.rs` for complete tests.
+
+Linux hosts support stable WASI 0.2.0 through 0.2.12 imports with compatible
+signatures. Use `set_env`, `preopen` and `set_permissions(dns, listen, connect,
+http)` for explicit grants. See the [platform and permissions guide](../../docs/src/wasi.md#preview-2).

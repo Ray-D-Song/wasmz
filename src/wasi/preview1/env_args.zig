@@ -32,13 +32,15 @@ pub const EnvArgs = struct {
     }
 
     pub fn setArgs(self: *EnvArgs, args: []const []const u8) Allocator.Error!void {
+        const copy = try dupStringList(self.allocator, args);
         freeArgs(self.allocator, self.args);
-        self.args = try dupStringList(self.allocator, args);
+        self.args = copy;
     }
 
     pub fn setEnv(self: *EnvArgs, env: []const EnvVar) Allocator.Error!void {
+        const copy = try dupEnvList(self.allocator, env);
         freeEnv(self.allocator, self.env);
-        self.env = try dupEnvList(self.allocator, env);
+        self.env = copy;
     }
 
     pub fn argsSizesGet(self: *EnvArgs, ctx: *HostContext, params: []const RawVal, results: []RawVal) wasmz.HostError!void {
@@ -154,8 +156,10 @@ fn dupEnvList(allocator: Allocator, items: []const EnvVar) Allocator.Error![]con
     }
 
     for (items, 0..) |item, index| {
+        const key = try allocator.dupe(u8, item.key);
+        errdefer allocator.free(key);
         duped[index] = .{
-            .key = try allocator.dupe(u8, item.key),
+            .key = key,
             .value = try allocator.dupe(u8, item.value),
         };
         initialized += 1;

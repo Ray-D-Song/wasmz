@@ -47,6 +47,15 @@ Full implementation including:
 - Process control
 - Clock and time operations
 
+### WASI Preview 2
+
+Run a binary component directly with `wasmz command.wasm --args "abc"` or serve
+a proxy with `wasmz proxy.wasm --serve 127.0.0.1:8080`. Native Linux supports
+the seven stable WASI interface groups from 0.2.0 through 0.2.12, subject to
+signature and resource compatibility. Directories, environment variables and
+outbound network access require explicit grants. See the [embedding and
+permissions guide](docs/src/wasi.md#preview-2) for Zig, C and Rust.
+
 ## Quick Start
 
 ```bash

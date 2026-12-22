@@ -18,7 +18,6 @@ const trapReturn = common.trapReturn;
 const effectiveAddr = common.effectiveAddr;
 const currentRssBytes = profiling.currentRssBytes;
 
-
 inline fn nextAfterI32Load(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, fp0: f64, val: i32) void {
     dispatch.next(ip, stride(encode.ops.OpsLoad), slots, frame, env, @as(u64, @intCast(@as(u32, @bitCast(val)))), fp0);
 }
@@ -38,7 +37,7 @@ inline fn nextAfterF64Load(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, e
 // Memory Loads
 
 pub fn handle_i32_load(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, r0: u64, fp0: f64) callconv(dispatch.HandlerCallConv) void {
-        _ = r0;
+    _ = r0;
     const ops = readOps(encode.ops.OpsLoad, ip);
     const memory = frame.memSlice();
     const ea = effectiveAddr(slots, ops.addr, ops.offset, 4, memory, frame.memory64) orelse {
@@ -51,7 +50,7 @@ pub fn handle_i32_load(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: 
 }
 
 pub fn handle_i32_load8_s(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, r0: u64, fp0: f64) callconv(dispatch.HandlerCallConv) void {
-        _ = r0;
+    _ = r0;
     const ops = readOps(encode.ops.OpsLoad, ip);
     const memory = frame.memSlice();
     const ea = effectiveAddr(slots, ops.addr, ops.offset, 1, memory, frame.memory64) orelse {
@@ -64,7 +63,7 @@ pub fn handle_i32_load8_s(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, en
 }
 
 pub fn handle_i32_load8_u(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, r0: u64, fp0: f64) callconv(dispatch.HandlerCallConv) void {
-        _ = r0;
+    _ = r0;
     const ops = readOps(encode.ops.OpsLoad, ip);
     const memory = frame.memSlice();
     const ea = effectiveAddr(slots, ops.addr, ops.offset, 1, memory, frame.memory64) orelse {
@@ -77,7 +76,7 @@ pub fn handle_i32_load8_u(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, en
 }
 
 pub fn handle_i32_load16_s(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, r0: u64, fp0: f64) callconv(dispatch.HandlerCallConv) void {
-        _ = r0;
+    _ = r0;
     const ops = readOps(encode.ops.OpsLoad, ip);
     const memory = frame.memSlice();
     const ea = effectiveAddr(slots, ops.addr, ops.offset, 2, memory, frame.memory64) orelse {
@@ -91,7 +90,7 @@ pub fn handle_i32_load16_s(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, e
 }
 
 pub fn handle_i32_load16_u(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, r0: u64, fp0: f64) callconv(dispatch.HandlerCallConv) void {
-        _ = r0;
+    _ = r0;
     const ops = readOps(encode.ops.OpsLoad, ip);
     const memory = frame.memSlice();
     const ea = effectiveAddr(slots, ops.addr, ops.offset, 2, memory, frame.memory64) orelse {
@@ -104,7 +103,7 @@ pub fn handle_i32_load16_u(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, e
 }
 
 pub fn handle_i64_load(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, r0: u64, fp0: f64) callconv(dispatch.HandlerCallConv) void {
-        _ = r0;
+    _ = r0;
     const ops = readOps(encode.ops.OpsLoad, ip);
     const memory = frame.memSlice();
     const ea = effectiveAddr(slots, ops.addr, ops.offset, 8, memory, frame.memory64) orelse {
@@ -117,7 +116,7 @@ pub fn handle_i64_load(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: 
 }
 
 pub fn handle_i64_load8_s(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, r0: u64, fp0: f64) callconv(dispatch.HandlerCallConv) void {
-        _ = r0;
+    _ = r0;
     const ops = readOps(encode.ops.OpsLoad, ip);
     const memory = frame.memSlice();
     const ea = effectiveAddr(slots, ops.addr, ops.offset, 1, memory, frame.memory64) orelse {
@@ -130,7 +129,7 @@ pub fn handle_i64_load8_s(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, en
 }
 
 pub fn handle_i64_load8_u(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, r0: u64, fp0: f64) callconv(dispatch.HandlerCallConv) void {
-        _ = r0;
+    _ = r0;
     const ops = readOps(encode.ops.OpsLoad, ip);
     const memory = frame.memSlice();
     const ea = effectiveAddr(slots, ops.addr, ops.offset, 1, memory, frame.memory64) orelse {
@@ -143,7 +142,7 @@ pub fn handle_i64_load8_u(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, en
 }
 
 pub fn handle_i64_load16_s(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, r0: u64, fp0: f64) callconv(dispatch.HandlerCallConv) void {
-        _ = r0;
+    _ = r0;
     const ops = readOps(encode.ops.OpsLoad, ip);
     const memory = frame.memSlice();
     const ea = effectiveAddr(slots, ops.addr, ops.offset, 2, memory, frame.memory64) orelse {
@@ -157,7 +156,7 @@ pub fn handle_i64_load16_s(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, e
 }
 
 pub fn handle_i64_load16_u(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, r0: u64, fp0: f64) callconv(dispatch.HandlerCallConv) void {
-        _ = r0;
+    _ = r0;
     const ops = readOps(encode.ops.OpsLoad, ip);
     const memory = frame.memSlice();
     const ea = effectiveAddr(slots, ops.addr, ops.offset, 2, memory, frame.memory64) orelse {
@@ -170,7 +169,7 @@ pub fn handle_i64_load16_u(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, e
 }
 
 pub fn handle_i64_load32_s(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, r0: u64, fp0: f64) callconv(dispatch.HandlerCallConv) void {
-        _ = r0;
+    _ = r0;
     const ops = readOps(encode.ops.OpsLoad, ip);
     const memory = frame.memSlice();
     const ea = effectiveAddr(slots, ops.addr, ops.offset, 4, memory, frame.memory64) orelse {
@@ -184,7 +183,7 @@ pub fn handle_i64_load32_s(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, e
 }
 
 pub fn handle_i64_load32_u(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, r0: u64, fp0: f64) callconv(dispatch.HandlerCallConv) void {
-        _ = r0;
+    _ = r0;
     const ops = readOps(encode.ops.OpsLoad, ip);
     const memory = frame.memSlice();
     const ea = effectiveAddr(slots, ops.addr, ops.offset, 4, memory, frame.memory64) orelse {
@@ -197,7 +196,7 @@ pub fn handle_i64_load32_u(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, e
 }
 
 pub fn handle_f32_load(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, r0: u64, fp0: f64) callconv(dispatch.HandlerCallConv) void {
-        _ = fp0;
+    _ = fp0;
     const ops = readOps(encode.ops.OpsLoad, ip);
     const memory = frame.memSlice();
     const ea = effectiveAddr(slots, ops.addr, ops.offset, 4, memory, frame.memory64) orelse {
@@ -211,7 +210,7 @@ pub fn handle_f32_load(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: 
 }
 
 pub fn handle_f64_load(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, env: *const ExecEnv, r0: u64, fp0: f64) callconv(dispatch.HandlerCallConv) void {
-        _ = fp0;
+    _ = fp0;
     const ops = readOps(encode.ops.OpsLoad, ip);
     const memory = frame.memSlice();
     const ea = effectiveAddr(slots, ops.addr, ops.offset, 8, memory, frame.memory64) orelse {
@@ -372,7 +371,7 @@ pub fn handle_memory_grow(ip: [*]u8, slots: [*]RawVal, frame: *DispatchState, en
         // Refresh cached mem_base/mem_len after successful grow.
         frame.refreshMemCache(env.memory);
         if (env.memory_budget) |b| {
-            b.recordLinearGrow(env.memory.byteLen());
+            b.recordLinearGrow(b.linear_bytes + (env.memory.byteLen() - old_byte_len));
         }
         // mem-trace probe: log every successful memory.grow
         if (env.mem_trace and delta > 0) {

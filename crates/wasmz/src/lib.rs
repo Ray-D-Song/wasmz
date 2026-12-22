@@ -1383,3 +1383,6 @@ impl Drop for Instance {
         unsafe { wasmz_instance_delete(self.ptr) };
     }
 }
+
+mod component;
+pub use component::{Component, ComponentInstance, HttpRequest, HttpResponse, Wasi2Host};

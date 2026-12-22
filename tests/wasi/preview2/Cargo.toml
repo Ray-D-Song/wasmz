@@ -1,0 +1,31 @@
+[workspace]
+
+[package]
+name = "preview2-fixtures"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+wasip2 = "=1.0.2"
+
+[[bin]]
+name = "filesystem"
+path = "filesystem.rs"
+
+[profile.release]
+opt-level = "z"
+strip = true
+
+[[bin]]
+name = "network"
+path = "network.rs"
+
+[lib]
+name = "proxy"
+path = "proxy.rs"
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "client"
+path = "client.rs"

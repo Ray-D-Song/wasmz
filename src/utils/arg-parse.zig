@@ -4,6 +4,7 @@ const Io = std.Io;
 pub const FlagType = enum {
     boolean,
     string,
+    strings,
     int,
 };
 
@@ -36,6 +37,10 @@ pub const Flag = struct {
         };
     }
 
+    pub fn stringsFlag(name: []const u8, help: []const u8) Flag {
+        return .{ .name = name, .help = help, .type = .strings, .default = .{ .string = null } };
+    }
+
     pub fn intFlag(name: []const u8, help: []const u8) Flag {
         return .{
             .name = name,
@@ -62,6 +67,7 @@ pub const Command = struct {
         const io = Io.Threaded.global_single_threaded.io();
         var buf: [1024]u8 = undefined;
         var bw = std.Io.File.stderr().writer(io, &buf);
+        defer bw.interface.flush() catch {};
         bw.interface.writeAll("Usage:\n") catch {};
         writeCommandUsage(self, &bw.interface) catch {};
         writeFlags(self, &bw.interface) catch {};
@@ -92,7 +98,7 @@ fn writeFlags(cmd: *const Command, w: *Io.Writer) !void {
             try w.print("  --{s}", .{flag.name});
         }
         switch (flag.type) {
-            .string => try w.writeAll(" <string>"),
+            .string, .strings => try w.writeAll(" <string>"),
             .int => try w.writeAll(" <int>"),
             .boolean => {},
         }
@@ -121,8 +127,24 @@ pub const Parsed = struct {
     pub const FlagValue = union(enum) {
         boolean: bool,
         string: ?[]const u8,
+        strings: std.ArrayList([]const u8),
         int: ?i64,
     };
+
+    pub fn getStrings(self: *const Parsed, name: []const u8) []const []const u8 {
+        if (self.flags.get(name)) |value| {
+            if (value == .strings) return value.strings.items;
+        }
+        return &.{};
+    }
+
+    fn deinitFlags(flags: *std.StringHashMap(FlagValue), allocator: std.mem.Allocator) void {
+        var values = flags.valueIterator();
+        while (values.next()) |value| {
+            if (value.* == .strings) value.strings.deinit(allocator);
+        }
+        flags.deinit();
+    }
 
     pub fn getBool(self: *const Parsed, name: []const u8) bool {
         if (self.flags.get(name)) |val| {
@@ -155,7 +177,7 @@ pub const Parsed = struct {
     }
 
     pub fn deinit(self: *Parsed) void {
-        self.flags.deinit();
+        deinitFlags(&self.flags, self._allocator);
         for (self._string_values.items) |s| {
             self._allocator.free(s);
         }
@@ -186,7 +208,7 @@ pub const Parser = struct {
 
     pub fn parse(self: *Parser, raw_args: []const []const u8) ParseError!Parsed {
         var flags = std.StringHashMap(Parsed.FlagValue).init(self.allocator);
-        errdefer flags.deinit();
+        errdefer Parsed.deinitFlags(&flags, self.allocator);
 
         var string_values: std.ArrayList([]const u8) = .empty;
         errdefer {
@@ -198,6 +220,7 @@ pub const Parser = struct {
             const default_val: Parsed.FlagValue = switch (flag.type) {
                 .boolean => .{ .boolean = flag.default.boolean },
                 .string => .{ .string = flag.default.string },
+                .strings => .{ .strings = .empty },
                 .int => .{ .int = flag.default.int },
             };
             flags.put(flag.name, default_val) catch
@@ -224,7 +247,7 @@ pub const Parser = struct {
                                 flags.put(flag_name, .{ .boolean = true }) catch
                                     return error.OutOfMemory;
                             },
-                            .string, .int => {
+                            .string, .strings, .int => {
                                 idx += 1;
                                 if (idx >= raw_args.len) {
                                     std.debug.print("error: --{s} requires a value\n", .{flag_name});
@@ -248,7 +271,7 @@ pub const Parser = struct {
                             flags.put(flag.name, .{ .boolean = true }) catch
                                 return error.OutOfMemory;
                         },
-                        .string, .int => {
+                        .string, .strings, .int => {
                             idx += 1;
                             if (idx >= raw_args.len) {
                                 std.debug.print("error: -{s} requires a value\n", .{short_name});
@@ -332,15 +355,16 @@ pub const Parser = struct {
                     flags.put(name, .{ .boolean = bool_val }) catch
                         return error.OutOfMemory;
                 },
-                .string => {
+                .string, .strings => {
                     const duped = self.allocator.dupe(u8, value) catch
                         return error.OutOfMemory;
                     string_values.append(self.allocator, duped) catch {
                         self.allocator.free(duped);
                         return error.OutOfMemory;
                     };
-                    flags.put(name, .{ .string = duped }) catch
-                        return error.OutOfMemory;
+                    if (flag.type == .strings) {
+                        try flags.getPtr(name).?.strings.append(self.allocator, duped);
+                    } else try flags.put(name, .{ .string = duped });
                 },
                 .int => {
                     const int_val = std.fmt.parseInt(i64, value, 10) catch {
@@ -358,6 +382,23 @@ pub const Parser = struct {
         }
     }
 };
+
+test "repeatable string flags keep separate values and release partial allocations" {
+    const T = struct {
+        fn run(a: std.mem.Allocator) !void {
+            const flags = [_]Flag{Flag.stringsFlag("dir", "directory")};
+            const command: Command = .{ .name = "test", .flags = &flags };
+            var parser = Parser.init(&command, a);
+            var parsed = try parser.parse(&.{ "test", "--dir", "one::/one", "--dir=two::/two" });
+            defer parsed.deinit();
+            const values = parsed.getStrings("dir");
+            try std.testing.expectEqual(@as(usize, 2), values.len);
+            try std.testing.expectEqualStrings("one::/one", values[0]);
+            try std.testing.expectEqualStrings("two::/two", values[1]);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, T.run, .{});
+}
 
 pub fn splitShellArgs(allocator: std.mem.Allocator, s: []const u8) ![][]const u8 {
     var result: std.ArrayList([]const u8) = .empty;

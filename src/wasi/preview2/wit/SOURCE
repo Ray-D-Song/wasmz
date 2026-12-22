@@ -1,0 +1,7 @@
+https://github.com/WebAssembly/WASI/tree/v0.2.12/proposals
+281ba75fafcd50961ef55f9e52747afcc9b71ede
+proposals/{io,clocks,random,filesystem,sockets,cli,http}/wit/*.wit
+LICENSE.md -> LICENSE
+
+Regenerate: cargo run --locked --manifest-path scripts/wasi-bindgen/Cargo.toml
+Verify: cargo run --locked --manifest-path scripts/wasi-bindgen/Cargo.toml -- --check

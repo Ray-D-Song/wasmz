@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { spawn } from 'child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs';
 import { dirname, join } from 'path';
@@ -63,15 +64,16 @@ async function ensureWasm() {
  * Run esbuild.wasm via wasmz
  * @returns {Promise<RunResult>}
  */
-async function runEsbuild(wasmzArgs = []) {
+async function runEsbuild(wasmzArgs = [], source = SOURCE) {
   const startTime = performance.now();
-  const sourceContent = readFileSync(SOURCE, 'utf-8');
+  const sourceContent = readFileSync(source, 'utf-8');
 
   return new Promise((resolve, reject) => {
     const wasmz = spawn(WASMZ, [WASM, ...wasmzArgs, '--args', '--bundle --platform=node --sourcefile=source.js'], {
       stdio: ['pipe', 'pipe', 'pipe']
     });
 
+    wasmz.stdout.setEncoding('utf8');
     let output = '';
     let errorOutput = '';
 
@@ -108,6 +110,15 @@ describe.concurrent('esbuild', () => {
     if (stderr) {
       console.log(stderr.trimEnd());
     }
+    // Wasmtime 52 running the checked-in esbuild.wasm with the same arguments
+    // and source.js on stdin. Compare the entire jQuery bundle byte for byte.
+    expect(createHash('sha256').update(output).digest('hex')).toBe(
+      '1b0af3a9c6ab1061bae6b587bcea28400fa96133b760952bb58f6daf350066c7'
+    );
+  }, 90000);
+
+  it('matches the original small bundle fixture', async () => {
+    const { output } = await runEsbuild([], join(__dirname, 'basic.js'));
     const expectedOutput = readFileSync(EXPECTED, 'utf-8');
     expect(output.trim()).toBe(expectedOutput.trim());
   }, 30000);

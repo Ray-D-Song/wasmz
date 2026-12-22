@@ -47,4 +47,40 @@
     i32.xor
     i32.const 1
     i32.and
-    select))
+    select)
+
+  (global $i32-zero i32 (i32.const 0))
+  (global $i64-zero i64 (i64.const 0))
+  (func (export "identity_i32") (param i32) (result i32)
+    global.get $i32-zero
+    i32.const 0
+    i32.add
+    drop
+    local.get 0
+    i32.const 1
+    i32.add
+    local.get 0
+    i32.const 2
+    i32.add
+    i32.sub)
+  (func (export "identity_i64") (param i64) (result i32)
+    global.get $i64-zero
+    i64.const 0
+    i64.add
+    drop
+    local.get 0
+    i64.const 1
+    i64.add
+    local.get 0
+    i64.const 2
+    i64.add
+    i64.sub
+    i32.wrap_i64)
+  (func (export "preserved_aliases") (param i32) (result i32)
+    local.get 0
+    local.get 0
+    i32.const 20
+    local.set 0
+    i32.const 1
+    i32.add
+    i32.add))

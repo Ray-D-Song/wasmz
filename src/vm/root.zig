@@ -263,6 +263,9 @@ pub const VM = struct {
             h(ip, entry_slots.ptr, &frame, &m3_env, 0, 0.0);
         }
 
+        // A nested host callback may have populated lastResults even when
+        // this outer function returns no values. Publish only this frame.
+        self.last_results_len = 0;
         if (frame.multi_results_len > 0) {
             try self.saveLastResults(frame.multiResultsSlice());
         } else {

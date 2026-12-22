@@ -818,6 +818,7 @@ pub const ResizableLimits = struct {
 };
 
 pub const TableType = struct {
+    table64: bool = false,
     element_type: Type,
     limits: ResizableLimits,
 };

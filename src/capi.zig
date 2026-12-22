@@ -2556,3 +2556,212 @@ export fn wasmz_linker_add_wasi(
 
     return null;
 }
+
+// Component handles are native-only. Each instance owns its I/O runtime.
+comptime {
+    if (!is_freestanding) _ = ComponentApi;
+}
+const ComponentApi = struct {
+    const Host = wasi.preview2.Host;
+    const Component = wasmz.Component;
+    const Runtime = struct { io: std.Io.Threaded, instance: *wasmz.ComponentInstance };
+    const Error = ?*wasmz_error_t;
+    const Strings = ?[*]const [*:0]const u8;
+    fn failure(err: anyerror) Error {
+        return makeErrorKind(ERR_RUNTIME, "{s}", .{@errorName(err)});
+    }
+    fn invalid() Error {
+        return makeError("invalid component API argument", .{});
+    }
+    export fn wasmz_component_new(engine: ?*wasmz_engine_t, data: ?[*]const u8, len: usize, out: ?*?*Component) Error {
+        const result = out orelse return invalid();
+        result.* = null;
+        const eng: *Engine = @ptrCast(@alignCast((engine orelse return invalid()).ptr));
+        const bytes = data orelse return invalid();
+        const c = alloc.create(Component) catch |err| return failure(err);
+        var diag: wasmz.component.parser.Diagnostic = .{};
+        c.* = Component.compileWithDiagnostic(eng.*, bytes[0..len], &diag) catch |err| {
+            alloc.destroy(c);
+            return makeErrorKind(ERR_COMPILE, "component at 0x{x}: {s}", .{ diag.offset, @errorName(err) });
+        };
+        result.* = c;
+        return null;
+    }
+    export fn wasmz_component_delete(value: ?*Component) void {
+        if (value) |c| {
+            c.deinit();
+            alloc.destroy(c);
+        }
+    }
+    export fn wasmz_wasi2_host_new() ?*Host {
+        const h = alloc.create(Host) catch return null;
+        h.* = Host.init(alloc, std.Io.Threaded.global_single_threaded.io());
+        return h;
+    }
+    export fn wasmz_wasi2_host_delete(value: ?*Host) void {
+        if (value) |h| {
+            h.deinit();
+            alloc.destroy(h);
+        }
+    }
+    export fn wasmz_wasi2_set_args(value: ?*Host, argv: Strings, len: usize) Error {
+        const h = value orelse return invalid();
+        if (len > 0 and argv == null) return invalid();
+        const list = alloc.alloc([]const u8, len) catch |err| return failure(err);
+        defer alloc.free(list);
+        for (list, 0..) |*v, i| v.* = std.mem.span(argv.?[i]);
+        h.setArgs(list) catch |err| return failure(err);
+        return null;
+    }
+    export fn wasmz_wasi2_set_env(value: ?*Host, keys: Strings, vals: Strings, len: usize) Error {
+        const h = value orelse return invalid();
+        if (len > 0 and (keys == null or vals == null)) return invalid();
+        const list = alloc.alloc(wasi.preview2.EnvVar, len) catch |err| return failure(err);
+        defer alloc.free(list);
+        for (list, 0..) |*v, i| v.* = .{ .key = std.mem.span(keys.?[i]), .value = std.mem.span(vals.?[i]) };
+        h.setEnv(list) catch |err| return failure(err);
+        return null;
+    }
+    export fn wasmz_wasi2_set_cwd(value: ?*Host, path: ?[*:0]const u8) Error {
+        const h = value orelse return invalid();
+        h.setInitialCwd(if (path) |p| std.mem.span(p) else null) catch |err| return failure(err);
+        return null;
+    }
+    export fn wasmz_wasi2_preopen(value: ?*Host, path: ?[*:0]const u8, guest: ?[*:0]const u8, write: c_int) Error {
+        const h = value orelse return invalid();
+        const dir = std.Io.Dir.cwd().openDir(h.io, std.mem.span(path orelse return invalid()), .{ .iterate = true }) catch |err| return failure(err);
+        defer dir.close(h.io);
+        h.preopenDirectory(dir, std.mem.span(guest orelse return invalid()), .{ .write = write != 0 }) catch |err| return failure(err);
+        return null;
+    }
+    export fn wasmz_wasi2_set_permissions(value: ?*Host, dns: c_int, listen: c_int, connect: c_int, http: c_int) Error {
+        const h = value orelse return invalid();
+        h.permissions = .{ .dns = dns != 0, .listen = listen != 0, .connect = connect != 0, .http = http != 0 };
+        return null;
+    }
+    const Read = *const fn (?*anyopaque, [*]u8, usize) callconv(.c) isize;
+    const Write = *const fn (?*anyopaque, [*]const u8, usize) callconv(.c) c_int;
+    const Callbacks = extern struct {
+        ctx: ?*anyopaque,
+        read: ?Read,
+        stdout: ?Write,
+        stderr: ?Write,
+        fn input(ctx: ?*anyopaque, b: []u8) !usize {
+            const cb: *Callbacks = @ptrCast(@alignCast(ctx.?));
+            const n = if (cb.read) |f| f(cb.ctx, b.ptr, b.len) else 0;
+            if (n == 0) return error.EndOfStream;
+            if (n < 0 or n > b.len) return error.ReadFailed;
+            return @intCast(n);
+        }
+        fn output(ctx: ?*anyopaque, b: []const u8) !void {
+            const cb: *Callbacks = @ptrCast(@alignCast(ctx.?));
+            if (cb.stdout) |f| if (f(cb.ctx, b.ptr, b.len) != 0) return error.WriteFailed;
+        }
+        fn diagnostic(ctx: ?*anyopaque, b: []const u8) !void {
+            const cb: *Callbacks = @ptrCast(@alignCast(ctx.?));
+            if (cb.stderr) |f| if (f(cb.ctx, b.ptr, b.len) != 0) return error.WriteFailed;
+        }
+    };
+    export fn wasmz_wasi2_set_stdio(value: ?*Host, cb: ?*Callbacks) Error {
+        const h = value orelse return invalid();
+        h.setStdin(if (cb != null) .{ .ctx = cb, .read_fn = Callbacks.input } else .{});
+        h.setStdout(if (cb != null) .{ .ctx = cb, .write_fn = Callbacks.output } else .{});
+        h.setStderr(if (cb != null) .{ .ctx = cb, .write_fn = Callbacks.diagnostic } else .{});
+        return null;
+    }
+    export fn wasmz_component_instantiate(component: ?*Component, value: ?*Host, out: ?*?*Runtime) Error {
+        const result = out orelse return invalid();
+        result.* = null;
+        const c = component orelse return invalid();
+        var cfg = (value orelse return invalid()).*;
+        const r = alloc.create(Runtime) catch |err| return failure(err);
+        r.io = .init(alloc, .{});
+        cfg.io = r.io.io();
+        var linker: wasmz.ComponentLinker = .{};
+        cfg.addToLinker(&linker);
+        var diag: wasmz.component.linker.Diagnostic = .{};
+        r.instance = wasmz.ComponentInstance.init(alloc, cfg.io, c.*, linker, &diag) catch |err| {
+            r.io.deinit();
+            alloc.destroy(r);
+            return makeErrorKind(ERR_LINK, "{s}#{s}: {s}", .{ diag.interface, diag.member, @errorName(err) });
+        };
+        result.* = r;
+        return null;
+    }
+    export fn wasmz_component_instance_delete(value: ?*Runtime) void {
+        if (value) |r| {
+            r.instance.deinit();
+            r.io.deinit();
+            alloc.destroy(r);
+        }
+    }
+    export fn wasmz_component_run_command(value: ?*Runtime, status: ?*u8) Error {
+        const r = value orelse return invalid();
+        const out = status orelse return invalid();
+        out.* = wasi.preview2.runCommand(r.instance) catch |err| return failure(err);
+        return null;
+    }
+    const Field = extern struct { name: [*]const u8, name_len: usize, value: [*]const u8, value_len: usize };
+    const Exchange = extern struct {
+        ctx: ?*anyopaque,
+        method: [*:0]const u8,
+        path: [*:0]const u8,
+        authority: ?[*:0]const u8,
+        https: c_int,
+        headers: ?[*]const Field,
+        count: usize,
+        read: ?Read,
+        head: *const fn (?*anyopaque, u16, [*]const Field, usize) callconv(.c) c_int,
+        write: Write,
+        finish: *const fn (?*anyopaque, [*]const Field, usize) callconv(.c) c_int,
+        fn cast(ctx: ?*anyopaque) *Exchange {
+            return @ptrCast(@alignCast(ctx.?));
+        }
+        fn input(ctx: ?*anyopaque, b: []u8) !usize {
+            const x = cast(ctx);
+            const n = if (x.read) |f| f(x.ctx, b.ptr, b.len) else 0;
+            if (n == 0) return error.EndOfStream;
+            if (n < 0 or n > b.len) return error.ReadFailed;
+            return @intCast(n);
+        }
+        fn output(ctx: ?*anyopaque, b: []const u8) !void {
+            const x = cast(ctx);
+            if (x.write(x.ctx, b.ptr, b.len) != 0) return error.WriteFailed;
+        }
+        fn fields(headers: []const std.http.Header) ![]Field {
+            const list = try alloc.alloc(Field, headers.len);
+            for (list, headers) |*dst, h| dst.* = .{ .name = h.name.ptr, .name_len = h.name.len, .value = h.value.ptr, .value_len = h.value.len };
+            return list;
+        }
+        fn start(ctx: ?*anyopaque, status: u16, headers: []const std.http.Header) !void {
+            const x = cast(ctx);
+            const list = try fields(headers);
+            defer alloc.free(list);
+            if (x.head(x.ctx, status, list.ptr, list.len) != 0) return error.WriteFailed;
+        }
+        fn end(ctx: ?*anyopaque, headers: []const std.http.Header) !void {
+            const x = cast(ctx);
+            const list = try fields(headers);
+            defer alloc.free(list);
+            if (x.finish(x.ctx, list.ptr, list.len) != 0) return error.WriteFailed;
+        }
+    };
+    export fn wasmz_component_handle_http(value: ?*Runtime, exchange: ?*Exchange) Error {
+        const r = value orelse return invalid();
+        const x = exchange orelse return invalid();
+        if (x.count > 1024 or (x.count != 0 and x.headers == null)) return invalid();
+        const list = alloc.alloc(std.http.Header, x.count) catch |err| return failure(err);
+        defer alloc.free(list);
+        for (list, 0..) |*h, i| {
+            const field = x.headers.?[i];
+            h.* = .{ .name = field.name[0..field.name_len], .value = field.value[0..field.value_len] };
+        }
+        wasi.preview2.handleHttp(r.instance, .{ .method = std.mem.span(x.method), .path = std.mem.span(x.path), .authority = if (x.authority) |v| std.mem.span(v) else null, .https = x.https != 0, .headers = list, .input = .{ .ctx = x, .read_fn = Exchange.input } }, .{ .ctx = x, .start = Exchange.start, .output = .{ .ctx = x, .write_fn = Exchange.output }, .finish = Exchange.end }) catch |err| return failure(err);
+        return null;
+    }
+    export fn wasmz_wasi2_set_ca_file(value: ?*Host, path: ?[*:0]const u8) Error {
+        const h = value orelse return invalid();
+        h.setCertificateFile(if (path) |p| std.mem.span(p) else null) catch |err| return failure(err);
+        return null;
+    }
+};

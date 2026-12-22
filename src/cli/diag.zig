@@ -71,7 +71,7 @@ pub const DiagSession = struct {
         instance: *Instance,
         mem_stats: bool,
     ) void {
-        if (!profiling.enabled) return;
+        if (!profiling.enabled and !mem_stats) return;
         self.on_exit_ctx = .{
             .mem_trace = self.mem_trace,
             .trace_label = "proc_exit (_start)",

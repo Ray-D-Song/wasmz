@@ -81,6 +81,14 @@ pub const ExportEntry = union(enum) {
 /// and whose results are always empty.
 pub const TagDef = struct {
     type_index: u32,
+    import: ?struct { module: []const u8, field: []const u8 } = null,
+
+    fn deinit(self: TagDef, a: Allocator) void {
+        if (self.import) |imp| {
+            a.free(imp.module);
+            a.free(imp.field);
+        }
+    }
 };
 
 /// Whether the module uses the new (try_table) or legacy (try/catch/rethrow/delegate) EH proposal.
@@ -136,6 +144,7 @@ pub const ImportedMemoryDef = struct {
 };
 
 pub const ImportedTableDef = struct {
+    table64: bool = false,
     module_name: []const u8,
     table_name: []const u8,
     elem_type: ValType,
@@ -144,6 +153,7 @@ pub const ImportedTableDef = struct {
 };
 
 pub const TableDef = struct {
+    table64: bool = false,
     elem_type: ValType,
     min: u32,
     max: ?u32,
@@ -421,6 +431,7 @@ const BuildState = struct {
         }
         self.elem_segments_list.deinit(self.allocator);
 
+        for (self.tags_list.items) |tag| tag.deinit(self.allocator);
         self.tags_list.deinit(self.allocator);
         deinit_function_slots(self.allocator, self.local_functions_list.items);
         self.local_functions_list.deinit(self.allocator);
@@ -460,6 +471,7 @@ const BuildState = struct {
             null;
         try self.table_defs_list.append(self.allocator, .{
             .elem_type = tbl_val_type,
+            .table64 = tbl.table64,
             .min = min_u32,
             .max = max_u32,
         });
@@ -572,7 +584,11 @@ const BuildState = struct {
                     });
                 } else if (entry.kind == .tag) {
                     const tt = if (entry.typ) |t| t.tag else return error.InvalidTagImport;
-                    try self.tags_list.append(self.allocator, .{ .type_index = tt.type_index });
+                    const ns = try self.allocator.dupe(u8, entry.module);
+                    errdefer self.allocator.free(ns);
+                    const field = try self.allocator.dupe(u8, entry.field);
+                    errdefer self.allocator.free(field);
+                    try self.tags_list.append(self.allocator, .{ .type_index = tt.type_index, .import = .{ .module = ns, .field = field } });
                 } else if (entry.kind == .table) {
                     const tbl_typ = if (entry.typ) |t| switch (t) {
                         .table => |tbl| tbl,
@@ -586,6 +602,7 @@ const BuildState = struct {
                     try self.imported_tables_list.append(self.allocator, .{
                         .module_name = mod_name,
                         .table_name = tbl_name,
+                        .table64 = tbl_typ.table64,
                         .elem_type = tbl_val_type,
                         .min = if (tbl_typ.limits.initial <= std.math.maxInt(u32)) @intCast(tbl_typ.limits.initial) else std.math.maxInt(u32),
                         .max = if (tbl_typ.limits.maximum) |m| (if (m <= std.math.maxInt(u32)) @intCast(m) else std.math.maxInt(u32)) else null,
@@ -1099,7 +1116,10 @@ const BuildState = struct {
         const array_layouts = try self.array_layouts_list.toOwnedSlice(self.allocator);
         errdefer self.allocator.free(array_layouts);
         const tags = try self.tags_list.toOwnedSlice(self.allocator);
-        errdefer self.allocator.free(tags);
+        errdefer {
+            for (tags) |tag| tag.deinit(self.allocator);
+            self.allocator.free(tags);
+        }
 
         const type_ancestors_outer = try self.allocator.alloc([]const u32, n_composite);
         @memset(type_ancestors_outer, &.{});
@@ -2197,6 +2217,7 @@ pub const Module = struct {
         self.allocator.free(self.type_final);
         self.allocator.free(self.type_canonical);
 
+        for (self.tags) |tag| tag.deinit(self.allocator);
         self.allocator.free(self.tags);
 
         for (self.func_names) |n| if (n) |s| self.allocator.free(s);

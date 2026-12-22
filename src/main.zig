@@ -23,7 +23,7 @@ const cli = @import("cli/root.zig");
 
 pub const panic = cli.errors.panic;
 
-pub fn main(init: std.process.Init) !void {
+pub fn main(init: std.process.Init) !u8 {
     const allocator = if (builtin.target.os.tag == .wasi) std.heap.wasm_allocator else init.gpa;
     const io = init.io;
     defer wasmz.profiling.printReport();
@@ -52,5 +52,5 @@ pub fn main(init: std.process.Init) !void {
     cli.runtime.Runtime.init(&rt, allocator, io, init.environ_map, &parsed_args);
     defer rt.deinit();
 
-    cli.run.dispatch(&rt, stdout);
+    return cli.run.dispatch(&rt, stdout);
 }

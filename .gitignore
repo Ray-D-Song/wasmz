@@ -41,7 +41,10 @@ bench/results/hyperfine/
 
 # Rust bindings workspace build output
 /target
+/scripts/wasi-bindgen/target
 /Cargo.lock
+!tests/wasi/preview2/*.wat
+!tests/wasi/preview2/*.wasm
 
 report-*.md
 

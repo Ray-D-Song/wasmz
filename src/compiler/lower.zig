@@ -1124,9 +1124,8 @@ pub const Lower = struct {
 
     pub fn pop_slot(self: *Lower) LowerError!Slot {
         const slot = self.stack.pop() orelse return error.StackUnderflow;
-        // Recycle SSA temporaries (slots >= reserved_slots) back into the free-list.
-        // Params and locals ([0..reserved_slots)) live for the full function and must not be recycled.
-        if (slot >= self.reserved_slots) {
+        // Preserved local aliases share a temporary until the last operand is consumed.
+        if (slot >= self.reserved_slots and std.mem.indexOfScalar(Slot, self.stack.slots.items, slot) == null) {
             self.free_slots.append(self.allocator, slot) catch {};
         }
         return slot;
@@ -2470,8 +2469,8 @@ pub const Lower = struct {
         const is_identity = comptime_is_identity_i32(op_tag, imm);
         if (is_identity) {
             _ = self.compiled.ops.pop();
-            self.recycle_slot(dst);
-            try self.stack.push(self.allocator, lhs);
+            try self.emit_copy(dst, lhs);
+            try self.stack.push(self.allocator, dst);
             return true;
         }
 
@@ -2523,8 +2522,8 @@ pub const Lower = struct {
         const is_identity = comptime_is_identity_i64(op_tag, imm);
         if (is_identity) {
             _ = self.compiled.ops.pop();
-            self.recycle_slot(dst);
-            try self.stack.push(self.allocator, lhs);
+            try self.emit_copy(dst, lhs);
+            try self.stack.push(self.allocator, dst);
             return true;
         }
 

@@ -23,7 +23,7 @@ const builtin = @import("builtin");
 const core = @import("core");
 const arch = core.platform;
 
-pub const use_trampoline: bool = builtin.target.cpu.arch == .xtensa;
+pub const use_trampoline: bool = builtin.mode == .debug or builtin.target.cpu.arch == .xtensa;
 
 pub inline fn comptime_call(
     comptime modifier: std.lang.CallModifier,

@@ -1514,7 +1514,8 @@ pub const Parser = struct {
         const flags = self.read_var_uint32();
         return .{
             .element_type = element_type,
-            .limits = self.read_resizable_limits((flags & 0x01) != 0, false),
+            .table64 = flags & 4 != 0,
+            .limits = self.read_resizable_limits((flags & 0x01) != 0, flags & 4 != 0),
         };
     }
 

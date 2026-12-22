@@ -360,3 +360,100 @@ unsafe extern "C" {
         out_code: *mut u32,
     ) -> c_int;
 }
+
+pub type wasmz_component_t = c_void;
+pub type wasmz_component_instance_t = c_void;
+pub type wasmz_wasi2_host_t = c_void;
+pub type wasmz_wasi2_write_t = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> c_int;
+#[repr(C)]
+pub struct wasmz_wasi2_stdio_t {
+    pub ctx: *mut c_void,
+    pub read: Option<unsafe extern "C" fn(*mut c_void, *mut u8, usize) -> isize>,
+    pub stdout_write: Option<wasmz_wasi2_write_t>,
+    pub stderr_write: Option<wasmz_wasi2_write_t>,
+}
+
+unsafe extern "C" {
+    pub fn wasmz_component_new(
+        engine: *mut wasmz_engine_t,
+        data: *const u8,
+        len: usize,
+        out: *mut *mut wasmz_component_t,
+    ) -> *mut wasmz_error_t;
+    pub fn wasmz_component_delete(c: *mut wasmz_component_t);
+    pub fn wasmz_wasi2_host_new() -> *mut wasmz_wasi2_host_t;
+    pub fn wasmz_wasi2_host_delete(h: *mut wasmz_wasi2_host_t);
+    pub fn wasmz_wasi2_set_args(
+        h: *mut wasmz_wasi2_host_t,
+        args: *const *const c_char,
+        n: usize,
+    ) -> *mut wasmz_error_t;
+    pub fn wasmz_wasi2_set_env(
+        h: *mut wasmz_wasi2_host_t,
+        keys: *const *const c_char,
+        vals: *const *const c_char,
+        n: usize,
+    ) -> *mut wasmz_error_t;
+    pub fn wasmz_wasi2_set_cwd(
+        h: *mut wasmz_wasi2_host_t,
+        path: *const c_char,
+    ) -> *mut wasmz_error_t;
+    pub fn wasmz_wasi2_preopen(
+        h: *mut wasmz_wasi2_host_t,
+        path: *const c_char,
+        guest: *const c_char,
+        write: c_int,
+    ) -> *mut wasmz_error_t;
+    pub fn wasmz_wasi2_set_permissions(
+        h: *mut wasmz_wasi2_host_t,
+        dns: c_int,
+        listen: c_int,
+        connect: c_int,
+        http: c_int,
+    ) -> *mut wasmz_error_t;
+    pub fn wasmz_wasi2_set_stdio(
+        h: *mut wasmz_wasi2_host_t,
+        cb: *mut wasmz_wasi2_stdio_t,
+    ) -> *mut wasmz_error_t;
+    pub fn wasmz_component_instantiate(
+        c: *mut wasmz_component_t,
+        h: *mut wasmz_wasi2_host_t,
+        out: *mut *mut wasmz_component_instance_t,
+    ) -> *mut wasmz_error_t;
+    pub fn wasmz_component_instance_delete(i: *mut wasmz_component_instance_t);
+    pub fn wasmz_component_run_command(
+        i: *mut wasmz_component_instance_t,
+        status: *mut u8,
+    ) -> *mut wasmz_error_t;
+}
+#[repr(C)]
+pub struct wasmz_wasi2_field_t {
+    pub name: *const u8,
+    pub name_len: usize,
+    pub value: *const u8,
+    pub value_len: usize,
+}
+#[repr(C)]
+pub struct wasmz_wasi2_http_t {
+    pub ctx: *mut c_void,
+    pub method: *const c_char,
+    pub path: *const c_char,
+    pub authority: *const c_char,
+    pub https: c_int,
+    pub headers: *const wasmz_wasi2_field_t,
+    pub count: usize,
+    pub read: Option<unsafe extern "C" fn(*mut c_void, *mut u8, usize) -> isize>,
+    pub head: unsafe extern "C" fn(*mut c_void, u16, *const wasmz_wasi2_field_t, usize) -> c_int,
+    pub write: wasmz_wasi2_write_t,
+    pub finish: unsafe extern "C" fn(*mut c_void, *const wasmz_wasi2_field_t, usize) -> c_int,
+}
+unsafe extern "C" {
+    pub fn wasmz_component_handle_http(
+        i: *mut wasmz_component_instance_t,
+        x: *mut wasmz_wasi2_http_t,
+    ) -> *mut wasmz_error_t;
+    pub fn wasmz_wasi2_set_ca_file(
+        h: *mut wasmz_wasi2_host_t,
+        path: *const c_char,
+    ) -> *mut wasmz_error_t;
+}

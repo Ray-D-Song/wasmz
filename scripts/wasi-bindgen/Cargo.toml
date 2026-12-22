@@ -1,0 +1,10 @@
+[package]
+name = "wasmz-wasi-bindgen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+wit-parser = { version = "=0.244.0", default-features = false }

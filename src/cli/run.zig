@@ -27,11 +27,16 @@ pub fn resolveRunMode(cli: *const CliArgs, module: *const wasmz.Module) RunMode 
     return .list_exports;
 }
 
-pub fn dispatch(rt: *Runtime, stdout: *std.Io.Writer) void {
+pub fn dispatch(rt: *Runtime, stdout: *std.Io.Writer) u8 {
+    if (rt.component) |component| return rt.runComponent(component, stdout) catch |err| {
+        std.debug.print("Component execution failed: {s}\n", .{@errorName(err)});
+        return 1;
+    };
     const mode = resolveRunMode(rt.cli, rt.module());
     switch (mode) {
         .list_exports => rt.listExports(stdout),
         .run_start => rt.runStart(),
         .call_export => |call| rt.callExport(stdout, call.name, call.i32_args),
     }
+    return 0;
 }

@@ -1,6 +1,6 @@
 # WASI Support
 
-wasmz implements **WASI Preview 1** (snapshot 1), enabling WebAssembly modules to interact with the host system.
+Use **WASI Preview 1** for core modules and [Preview 2](#preview-2) for binary components.
 
 ## Implementation Status
 
@@ -173,5 +173,131 @@ wasi_host.setOnExit(onExit, &my_context);
 
 ## Preview 2
 
-WASI Preview 2 (Component Model) is **not yet supported**.  
-Currently, almost no languages are actually using the Preview2 proposal either, Planned for future releases.
+The CLI detects the binary header. Components use a separate linker and
+resource table. The pinned WASI 0.2.12 WIT covers CLI, clocks, filesystem,
+HTTP, I/O, random and sockets. Imports from 0.2.0 through 0.2.12 must match
+the member's introduction version, signature and resource identities.
+Experimental members and Preview 3 are outside this contract. Running
+components needs no adapter or external runtime. A bare Preview 1 module
+still follows the Preview 1 execution path.
+
+### Commands and permissions
+
+```sh
+wasmz tests/wasi/preview2/command.wasm --args "foo bar"
+wasmz tests/wasi/preview2/filesystem.wasm --dir-ro "$PWD::/sandbox" --args read
+wasmz tests/wasi/preview2/proxy.wasm --serve 127.0.0.1:8080
+```
+
+The filesystem example expects a file named `data` in the current directory.
+Command success and failure return 0 and 1. Explicit `exit-with-code` preserves
+the supplied status. A component without a command lists its exports by default.
+
+| Option | Grant |
+| --- | --- |
+| `--env KEY=value` | One environment entry |
+| `--cwd /sandbox` | Initial directory string only |
+| `--dir-ro HOST::GUEST`, `--dir HOST::GUEST` | Read-only or writable preopen |
+| `--allow-dns` | Guest name lookup |
+| `--allow-connect`, `--allow-listen` | Guest socket connections or listening |
+| `--allow-http` | Outbound HTTP and HTTPS, including resolution for those requests |
+| `--http-ca-file FILE` | Alternate trust bundle for HTTPS |
+| `--serve IP:PORT` | Host listener for incoming HTTP requests |
+
+No environment, directories or guest network grants are inherited. Treat
+outbound HTTP as access to hosts reachable from the embedding process,
+including local services. The proxy has EOF on stdin and handles successive
+requests with isolated instances, up to 16 connections at a time. It closes
+each connection after the response. The native network and filesystem tests
+target Linux. Socket operations use Linux system calls. The wasm32-wasi and
+freestanding build targets do not imply native host capabilities.
+
+### Zig
+
+Import the build modules `wasmz` and `wasi`. Given an allocator, an Io,
+an engine and component bytes, a command can run as follows.
+
+```zig
+const c = try wasmz.Component.compile(engine, bytes);
+defer c.deinit();
+var host = wasi.preview2.Host.init(allocator, io);
+defer host.deinit();
+try host.setArgs(&.{ "command", "abc" });
+var linker: wasmz.ComponentLinker = .{};
+host.addToLinker(&linker);
+var diag: wasmz.component.linker.Diagnostic = .{};
+const inst = try wasmz.ComponentInstance.init(allocator, io, c, linker, &diag);
+defer inst.deinit();
+const status = try wasi.preview2.runCommand(inst);
+return status;
+```
+
+For a proxy, call `try wasi.preview2.handleHttp(inst, request, response)`.
+Supply the request input stream and the response start, output and finish
+callbacks. Keep the callback contexts alive for the entire call.
+
+### C
+
+Include `wasmz.h`. This example assumes a valid engine and a configured host
+from `wasmz_wasi2_host_new()`. The caller owns the returned error and releases
+it with `wasmz_error_delete`. Inspect the status only on success.
+
+```c
+wasmz_error_t *run(wasmz_engine_t *engine, wasmz_wasi2_host_t *host,
+                   const uint8_t *bytes, size_t size, uint8_t *status) {
+    wasmz_component_t *component;
+    wasmz_component_instance_t *instance;
+    wasmz_error_t *err = wasmz_component_new(engine, bytes, size, &component);
+    if (err) return err;
+    err = wasmz_component_instantiate(component, host, &instance);
+    wasmz_component_delete(component);
+    if (err) return err;
+    err = wasmz_component_run_command(instance, status);
+    wasmz_component_instance_delete(instance);
+    return err;
+}
+```
+
+Configure preopens and permissions before instantiation. Delete the host with
+`wasmz_wasi2_host_delete`. Instances retain the compiled component and copy
+configuration. Stdio callback tables and contexts must outlive every instance
+using them. For HTTP pass a `wasmz_wasi2_http_t` to
+`wasmz_component_handle_http`. Callback buffers are borrowed for one callback.
+Copy any data you keep and avoid re-entering the instance.
+
+### Rust
+
+```rust
+let engine = wasmz::Engine::new()?;
+let component = wasmz::Component::compile(&engine, bytes)?;
+let mut host = wasmz::Wasi2Host::new()?;
+host.set_args(&["command", "abc"])?;
+let mut instance = component.instantiate(&mut host)?;
+let status = instance.run_command()?;
+```
+
+The instance borrows the host exclusively. For a proxy pass an
+`HttpRequest` with a mutable reader and a separate mutable writer to
+`instance.handle_http(request, &mut output)`. The result contains the status,
+headers and trailers. See `crates/wasmz/tests/preview2.rs` for complete tests.
+
+### Reproducing the checks
+
+Use Zig 0.17, Rust with both wasm32-wasip1 and wasm32-wasip2, wasm-tools
+1.264.0 and the Wasmtime 52.0.0 command adapter. Set `WASI_ADAPTER` to the
+absolute path of `wasi_snapshot_preview1.command.wasm`. Install test dependencies
+and cache the locked Rust dependencies before running offline.
+
+```sh
+cargo run --offline --locked --manifest-path scripts/wasi-bindgen/Cargo.toml -- --check
+sh tests/wasi/preview2/build.sh
+zig build clib
+zig build
+python3 tests/wasi/preview2/compare.py
+python3 scripts/component-spec.py /path/to/wasm-tools-1.264.0/tests/cli/component-model
+scripts/wasi-coverage.sh
+```
+
+The spec runner checks default binary component validation cases from the
+upstream WAST files. The coverage script records calls during Zig, C and CLI
+tests and checks the operation set against the generated bindings.

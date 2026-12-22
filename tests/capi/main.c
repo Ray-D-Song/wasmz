@@ -382,9 +382,12 @@ static void run_counter_global(int iterations, int store_first)
     wasmz_engine_delete(engine);
 }
 
+#include "preview2.h"
+
 int main(void)
 {
     test_val_abi();
+    test_preview2();
     test_host_functions();
     test_multivalue_rejected();
     run_counter_global(300, 0);

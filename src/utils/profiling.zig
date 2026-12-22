@@ -400,20 +400,20 @@ pub const WasiDiag = if (enabled) struct {
             \\[wasi-diag]   proc_exit           count={d:>4}  total={d:8.3} ms
             \\
         , .{
-            self.args_sizes_get_count, @as(f64, @floatFromInt(self.args_sizes_get_ns)) / 1_000_000.0,
-            self.args_get_count, @as(f64, @floatFromInt(self.args_get_ns)) / 1_000_000.0,
-            self.environ_sizes_get_count, @as(f64, @floatFromInt(self.environ_sizes_get_ns)) / 1_000_000.0,
-            self.environ_get_count, @as(f64, @floatFromInt(self.environ_get_ns)) / 1_000_000.0,
-            self.clock_time_get_count, @as(f64, @floatFromInt(self.clock_time_get_ns)) / 1_000_000.0,
-            self.fd_fdstat_get_count, @as(f64, @floatFromInt(self.fd_fdstat_get_ns)) / 1_000_000.0,
-            self.fd_prestat_get_count, @as(f64, @floatFromInt(self.fd_prestat_get_ns)) / 1_000_000.0,
+            self.args_sizes_get_count,      @as(f64, @floatFromInt(self.args_sizes_get_ns)) / 1_000_000.0,
+            self.args_get_count,            @as(f64, @floatFromInt(self.args_get_ns)) / 1_000_000.0,
+            self.environ_sizes_get_count,   @as(f64, @floatFromInt(self.environ_sizes_get_ns)) / 1_000_000.0,
+            self.environ_get_count,         @as(f64, @floatFromInt(self.environ_get_ns)) / 1_000_000.0,
+            self.clock_time_get_count,      @as(f64, @floatFromInt(self.clock_time_get_ns)) / 1_000_000.0,
+            self.fd_fdstat_get_count,       @as(f64, @floatFromInt(self.fd_fdstat_get_ns)) / 1_000_000.0,
+            self.fd_prestat_get_count,      @as(f64, @floatFromInt(self.fd_prestat_get_ns)) / 1_000_000.0,
             self.fd_prestat_dir_name_count, @as(f64, @floatFromInt(self.fd_prestat_dir_name_ns)) / 1_000_000.0,
-            self.fd_read_count, @as(f64, @floatFromInt(self.fd_read_ns)) / 1_000_000.0,
-            self.fd_seek_count, @as(f64, @floatFromInt(self.fd_seek_ns)) / 1_000_000.0,
-            self.fd_write_count, @as(f64, @floatFromInt(self.fd_write_ns)) / 1_000_000.0,
-            self.path_open_count, @as(f64, @floatFromInt(self.path_open_ns)) / 1_000_000.0,
-            self.poll_oneoff_count, @as(f64, @floatFromInt(self.poll_oneoff_ns)) / 1_000_000.0,
-            self.proc_exit_count, @as(f64, @floatFromInt(self.proc_exit_ns)) / 1_000_000.0,
+            self.fd_read_count,             @as(f64, @floatFromInt(self.fd_read_ns)) / 1_000_000.0,
+            self.fd_seek_count,             @as(f64, @floatFromInt(self.fd_seek_ns)) / 1_000_000.0,
+            self.fd_write_count,            @as(f64, @floatFromInt(self.fd_write_ns)) / 1_000_000.0,
+            self.path_open_count,           @as(f64, @floatFromInt(self.path_open_ns)) / 1_000_000.0,
+            self.poll_oneoff_count,         @as(f64, @floatFromInt(self.poll_oneoff_ns)) / 1_000_000.0,
+            self.proc_exit_count,           @as(f64, @floatFromInt(self.proc_exit_ns)) / 1_000_000.0,
         });
     }
 
@@ -554,8 +554,6 @@ pub fn tracePhase(prev: *usize, label: []const u8) void {
 // Mem-stats
 
 pub fn printMemStats(store: *store_mod.Store, instance: *instance_mod.Instance) void {
-    if (!enabled) return;
-
     const linear_bytes = instance.memory.byteLen();
     const linear_pages = instance.memory.pageCount();
     const gc_heap = store.gc_heap;
@@ -636,8 +634,7 @@ pub fn printMemStats(store: *store_mod.Store, instance: *instance_mod.Instance) 
             mb(ms.pending_body_bytes), ms.pending_count,
             mb(ms.encoded_code_bytes), ms.encoded_count,
             kb(ms.encoded_aux_bytes),  mb(ms.data_segment_bytes),
-            mb(module_total),
-            mb(grand_total),
+            mb(module_total),          mb(grand_total),
             instance_alloc_count,      vm_alloc_count,
             gc_alloc_count,            total_alloc_count,
         },
@@ -647,7 +644,7 @@ pub fn printMemStats(store: *store_mod.Store, instance: *instance_mod.Instance) 
 
 // On-exit (proc_exit callback)
 
-pub const OnExitCtx = if (enabled) struct {
+pub const OnExitCtx = struct {
     mem_trace: bool = false,
     trace_label: []const u8 = "proc_exit (_start)",
     prev_rss: *usize,
@@ -655,10 +652,9 @@ pub const OnExitCtx = if (enabled) struct {
     store: *store_mod.Store,
     instance: *instance_mod.Instance,
     phase_diag: ?*const PhaseDiag = null,
-} else struct {};
+};
 
 pub fn onExitCombined(exit_code: u32, data: ?*anyopaque) void {
-    if (!enabled) return;
     if (data == null) return;
     const ctx: *OnExitCtx = @ptrCast(@alignCast(data.?));
     if (ctx.phase_diag) |diag| {
@@ -672,7 +668,7 @@ pub fn onExitCombined(exit_code: u32, data: ?*anyopaque) void {
     if (ctx.mem_trace) {
         tracePhase(ctx.prev_rss, ctx.trace_label);
     }
-    printReportImpl();
+    printReport();
 }
 
 // Report

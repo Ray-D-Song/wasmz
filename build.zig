@@ -30,6 +30,8 @@ pub fn build(b: *std.Build) void {
     // Build options module shared by wasmz (so that profiling.zig can query the flag).
     const build_options = b.addOptions();
     build_options.addOption(bool, "profiling", profiling);
+    build_options.addOption(?[]const u8, "wasi_coverage", b.option([]const u8, "wasi-coverage", "Record executed Preview 2 operations in a test directory"));
+    const build_options_mod = build_options.createModule();
 
     const zigrc_mod = b.addModule("zigrc", .{
         .root_source_file = b.path("src/libs/zigrc/root.zig"),
@@ -70,18 +72,18 @@ pub fn build(b: *std.Build) void {
             .{ .name = "parser", .module = parser_mod_dep },
             .{ .name = "payload", .module = payload_mod_dep },
             .{ .name = "core", .module = core_mod },
-            .{ .name = "build_options", .module = build_options.createModule() },
+            .{ .name = "build_options", .module = build_options_mod },
         },
     });
 
-    const wasi_mod = b.createModule(.{
+    const wasi_mod = b.addModule("wasi", .{
         .root_source_file = b.path("src/wasi/root.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
             .{ .name = "core", .module = core_mod },
             .{ .name = "wasmz", .module = mod },
-            .{ .name = "build_options", .module = build_options.createModule() },
+            .{ .name = "build_options", .module = build_options_mod },
         },
     });
 
@@ -96,7 +98,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "wasmz", .module = mod },
                 .{ .name = "wasi", .module = wasi_mod },
-                .{ .name = "build_options", .module = build_options.createModule() },
+                .{ .name = "build_options", .module = build_options_mod },
             },
             // strip when Release mode
             .strip = switch (optimize) {
@@ -130,6 +132,9 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
+    const wasi_tests = b.addRunArtifact(b.addTest(.{ .root_module = wasi_mod }));
+    test_step.dependOn(&wasi_tests.step);
+    b.step("test-wasi", "Run WASI host tests").dependOn(&wasi_tests.step);
 
     const parser_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -277,6 +282,7 @@ pub fn build(b: *std.Build) void {
 
     const wasi_build_options = b.addOptions();
     wasi_build_options.addOption(bool, "profiling", wasi_profiling);
+    const wasi_build_options_mod = wasi_build_options.createModule();
 
     const wasi_zigrc_mod = b.createModule(.{
         .root_source_file = b.path("src/libs/zigrc/root.zig"),
@@ -313,7 +319,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "parser", .module = wasi_parser_mod },
             .{ .name = "payload", .module = wasi_payload_mod },
             .{ .name = "core", .module = wasi_core_mod },
-            .{ .name = "build_options", .module = wasi_build_options.createModule() },
+            .{ .name = "build_options", .module = wasi_build_options_mod },
         },
     });
     const wasi_wasi_mod = b.createModule(.{
@@ -323,7 +329,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "core", .module = wasi_core_mod },
             .{ .name = "wasmz", .module = wasi_wasmz_mod },
-            .{ .name = "build_options", .module = wasi_build_options.createModule() },
+            .{ .name = "build_options", .module = wasi_build_options_mod },
         },
     });
     const wasi_exe = b.addExecutable(.{
@@ -335,7 +341,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "wasmz", .module = wasi_wasmz_mod },
                 .{ .name = "wasi", .module = wasi_wasi_mod },
-                .{ .name = "build_options", .module = wasi_build_options.createModule() },
+                .{ .name = "build_options", .module = wasi_build_options_mod },
             },
             .strip = true,
         }),

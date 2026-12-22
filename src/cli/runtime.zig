@@ -1,6 +1,7 @@
 const std = @import("std");
 const wasmz = @import("wasmz");
 const wasi_preview1 = @import("wasi").preview1;
+const p2 = @import("wasi").preview2;
 const mmap = @import("../utils/mmap.zig");
 const args_mod = @import("args.zig");
 const diag_mod = @import("diag.zig");
@@ -27,6 +28,7 @@ pub const Runtime = struct {
     linker: Linker,
     wasi_host: ?wasi_preview1.Host,
     diag: DiagSession,
+    component: ?wasmz.Component,
 
     pub fn init(
         self: *Runtime,
@@ -59,9 +61,23 @@ pub const Runtime = struct {
         self.engine = Engine.init(allocator, .{
             .legacy_exceptions = cli.legacy_exceptions,
             .mem_limit_bytes = if (cli.mem_limit_mb) |mb| mb * 1024 * 1024 else null,
-            .eager_compile = use_eager_compile,
+            .eager_compile = cli.serve != null or use_eager_compile,
             .validate = !cli.no_validate,
         }) catch |err| errors.fatal("Failed to initialize engine: {s}", .{@errorName(err)});
+
+        self.component = null;
+        if ((wasmz.component.parser.detect(wasm_bytes) catch .core) == .component) {
+            if (cli.func_name != null or cli.reactor or cli.no_validate or cli.legacy_exceptions)
+                errors.fatal("Core function calls, --reactor, --no-validate and --legacy-exceptions are incompatible with components", .{});
+            var diag: wasmz.component.parser.Diagnostic = .{};
+            self.component = wasmz.Component.compileWithDiagnostic(self.engine, wasm_bytes, &diag) catch |err|
+                errors.fatal("Failed to compile component {s} at 0x{x} (path {any}): {s}", .{ file_path, diag.offset, diag.path[0..diag.depth], @errorName(err) });
+            self.diag.mark(.after_compile);
+            return;
+        }
+
+        if (cli.ca_file != null or cli.serve != null or cli.allow_dns or cli.allow_listen or cli.allow_connect or cli.allow_http or cli.directories.len != 0 or cli.readonly_directories.len != 0 or cli.environment.len != 0 or cli.initial_cwd != null)
+            errors.fatal("Network permissions, --dir, --dir-ro, --env and --cwd currently require a component", .{});
 
         self.arc_module = Module.compileArc(self.engine, wasm_bytes) catch |err|
             errors.fatal("Failed to compile {s}: {s}", .{ file_path, @errorName(err) });
@@ -96,7 +112,105 @@ pub const Runtime = struct {
         self.runPreamble();
     }
 
+    const Stream = struct {
+        file: std.Io.File,
+        io: std.Io,
+
+        fn write(raw: ?*anyopaque, bytes: []const u8) !void {
+            const stream: *Stream = @ptrCast(@alignCast(raw.?));
+            try stream.file.writeStreamingAll(stream.io, bytes);
+        }
+
+        fn read(raw: ?*anyopaque, bytes: []u8) !usize {
+            const stream: *Stream = @ptrCast(@alignCast(raw.?));
+            return stream.file.readStreaming(stream.io, &.{bytes});
+        }
+
+        fn ready(raw: ?*anyopaque) bool {
+            if (@import("builtin").os.tag == .windows or @import("builtin").os.tag == .wasi) return true;
+            const stream: *Stream = @ptrCast(@alignCast(raw.?));
+            var fds = [_]std.posix.pollfd{.{ .fd = stream.file.handle, .events = std.posix.POLL.IN, .revents = 0 }};
+            return (std.posix.poll(&fds, 0) catch return true) > 0;
+        }
+
+        fn output(self: *Stream) p2.Output {
+            return .{ .ctx = self, .write_fn = write, .terminal = self.file.isTty(self.io) catch false };
+        }
+    };
+
+    pub fn runComponent(self: *Runtime, component: wasmz.Component, stdout: *std.Io.Writer) !u8 {
+        if (self.cli.serve == null) _ = p2.findExport(component, .cli_run_run) catch |err| {
+            if (err != error.MissingComponentExport) return err;
+            try stdout.writeAll("Component exports:\n");
+            for (component.exports().keys()) |name| try stdout.print("  {s}\n", .{name});
+            return 0;
+        };
+        var input = Stream{ .file = .stdin(), .io = self.io };
+        var output = Stream{ .file = .stdout(), .io = self.io };
+        var stderr = Stream{ .file = .stderr(), .io = self.io };
+        var cfg = p2.Host.init(self.allocator, self.io);
+        defer cfg.deinit();
+        cfg.permissions = .{ .dns = self.cli.allow_dns, .listen = self.cli.allow_listen, .connect = self.cli.allow_connect, .http = self.cli.allow_http };
+        try cfg.setArgs(self.cli.wasi_args);
+        try cfg.setCertificateFile(self.cli.ca_file);
+        try cfg.setInitialCwd(self.cli.initial_cwd);
+        const env = try self.allocator.alloc(p2.EnvVar, self.cli.environment.len);
+        defer self.allocator.free(env);
+        for (self.cli.environment, env) |value, *entry| {
+            const eq = std.mem.indexOfScalar(u8, value, '=') orelse return error.ExpectedEnvironmentAssignment;
+            if (eq == 0) return error.ExpectedEnvironmentAssignment;
+            entry.* = .{ .key = value[0..eq], .value = value[eq + 1 ..] };
+        }
+        try cfg.setEnv(env);
+        for (self.cli.readonly_directories) |value| try self.preopenDirectory(&cfg, value, false);
+        for (self.cli.directories) |value| try self.preopenDirectory(&cfg, value, true);
+        cfg.setStdin(.{ .ctx = &input, .read_fn = Stream.read, .ready_fn = Stream.ready, .terminal = input.file.isTty(self.io) catch false });
+        cfg.setStdout(output.output());
+        cfg.setStderr(stderr.output());
+        if (self.cli.serve) |address| return @import("serve.zig").serve(&cfg, component, address);
+        var linker: wasmz.ComponentLinker = .{};
+        cfg.addToLinker(&linker);
+        var diag: wasmz.component.linker.Diagnostic = .{};
+        const inst = wasmz.ComponentInstance.init(self.allocator, self.io, component, linker, &diag) catch |err| {
+            if (diag.interface.len > 0) std.debug.print("Failed to link {s}#{s}: {s}\n", .{ diag.interface, diag.member, @errorName(err) });
+            return err;
+        };
+        defer inst.deinit();
+        self.diag.mark(.after_instantiate);
+        for (inst.modules) |*m| m.mem_trace = self.cli.mem_trace;
+        defer if (self.cli.mem_stats) {
+            for (inst.modules) |*m| wasmz.profiling.printMemStats(&inst.store, m);
+        };
+        self.diag.mark(.before_start);
+        const code = p2.runCommand(inst) catch |err| {
+            if (inst.trap) |trap| {
+                const message = try trap.allocPrint(self.allocator);
+                defer self.allocator.free(message);
+                std.debug.print("Component trap: {s}\n", .{message});
+            }
+            return err;
+        };
+        self.diag.mark(.after_start);
+        self.diag.printStartReturn();
+        return code;
+    }
+
+    fn preopenDirectory(self: *Runtime, cfg: *p2.Host, value: []const u8, writable: bool) !void {
+        const split = std.mem.indexOf(u8, value, "::") orelse return error.ExpectedDirectoryMapping;
+        if (split == 0 or split + 2 == value.len) return error.ExpectedDirectoryMapping;
+        const dir = try std.Io.Dir.cwd().openDir(self.io, value[0..split], .{ .iterate = true });
+        defer dir.close(self.io);
+        try cfg.preopenDirectory(dir, value[split + 2 ..], .{ .write = writable });
+    }
+
     pub fn deinit(self: *Runtime) void {
+        if (self.component) |c| {
+            c.deinit();
+            self.engine.deinit();
+            mmap.unmap(self.mapped);
+            self.* = undefined;
+            return;
+        }
         if (self.cli.mem_stats) wasmz.profiling.printMemStats(&self.store, &self.instance);
         self.instance.deinit();
         self.linker.deinit(self.allocator);

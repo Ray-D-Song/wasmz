@@ -47,6 +47,15 @@ fn callI32(name: []const u8, args: []const RawVal) !i32 {
     return result.readAs(i32);
 }
 
+test "identity simplification does not recycle its live result" {
+    try testing.expectEqual(@as(i32, -1), try callI32("identity_i32", &.{RawVal.from(@as(i32, 7))}));
+    try testing.expectEqual(@as(i32, -1), try callI32("identity_i64", &.{RawVal.from(@as(i64, 7))}));
+}
+
+test "preserved aliases remain live until the last operand is consumed" {
+    try testing.expectEqual(@as(i32, 15), try callI32("preserved_aliases", &.{RawVal.from(@as(i32, 7))}));
+}
+
 test "stack value keeps the local's pre-tee contents" {
     const got = try callI32("alias_after_tee", &.{
         RawVal.from(@as(i32, 0x1ff)),

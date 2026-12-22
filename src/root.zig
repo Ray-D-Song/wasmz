@@ -25,6 +25,10 @@ pub const Engine = @import("engine/root.zig").Engine;
 pub const ExecResult = @import("vm/root.zig").ExecResult;
 pub const Config = @import("engine/config.zig").Config;
 pub const Module = @import("wasmz/module.zig").Module;
+pub const component = @import("component/root.zig");
+pub const Component = component.Component;
+pub const ComponentLinker = component.linker.Linker;
+pub const ComponentInstance = component.Instance;
 pub const Store = @import("wasmz/store.zig").Store;
 
 const instance_mod = @import("wasmz/instance.zig");
@@ -48,6 +52,7 @@ pub const arch = @import("core").platform;
 pub const Linker = @import("wasmz/host.zig").Linker;
 pub const Imports = Linker;
 pub const HostContext = @import("wasmz/host.zig").HostContext;
+pub const HostInstance = @import("wasmz/host.zig").HostInstance;
 pub const HostError = @import("wasmz/host.zig").HostError;
 pub const HostFunc = @import("wasmz/host.zig").HostFunc;
 
@@ -62,6 +67,7 @@ pub const op_counts = @import("vm/root.zig").op_counts;
 
 // Include all submodule tests in the coverage of `zig build test`
 test {
+    _ = component;
     _ = @import("engine/func_ty.zig");
     _ = @import("wasmz/module.zig");
     _ = @import("wasmz/store.zig");
