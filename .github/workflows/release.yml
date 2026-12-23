@@ -20,7 +20,13 @@ env:
 jobs:
   build:
     name: Build Release (${{ matrix.asset_suffix }})
-    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    runs-on: >-
+      ${{ endsWith(matrix.target, '-macos') && vars.WASMZ_TART == 'true' &&
+          github.repository == 'Ray-D-Song/wasmz' &&
+          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/v')) &&
+          format('wasmz-tart-{0}-{1}', github.run_id, github.run_attempt) || matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
@@ -113,6 +119,10 @@ jobs:
             wasm32-freestanding) zig build wasm ;;
             *)             zig build -Dtarget=${{ matrix.target }} -Doptimize=safe ;;
           esac
+
+      - name: Check macOS binary architecture
+        if: endsWith(matrix.target, '-macos')
+        run: lipo zig-out/bin/wasmz -verify_arch ${{ matrix.target == 'x86_64-macos' && 'x86_64' || 'arm64' }}
 
       - name: Stage release files
         shell: bash

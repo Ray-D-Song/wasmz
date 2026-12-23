@@ -8,7 +8,13 @@ on:
 jobs:
   build:
     name: Build (${{ matrix.target }})
-    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    runs-on: >-
+      ${{ endsWith(matrix.target, '-macos') && vars.WASMZ_TART == 'true' &&
+          github.repository == 'Ray-D-Song/wasmz' &&
+          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) &&
+          format('wasmz-tart-{0}-{1}', github.run_id, github.run_attempt) || matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
