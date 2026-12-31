@@ -41,7 +41,7 @@ These scripts install the latest stable GitHub release by default, and also supp
 ## Native SDK
 
 The default installers download one CLI executable. For embedding, select a
-`wasmz-v0.2.1-sdk-<platform>` archive on the [release page](https://github.com/Ray-D-Song/wasmz/releases/tag/v0.2.1).
+`wasmz-v0.2.2-sdk-<platform>` archive on the [release page](https://github.com/Ray-D-Song/wasmz/releases/tag/v0.2.2).
 
 | Platform | Archive suffix | Deployment |
 | --- | --- | --- |

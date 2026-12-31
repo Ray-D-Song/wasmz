@@ -10,7 +10,7 @@ readme = "README.md"
 publish = false
 
 [dependencies]
-wasmz-sys = { default-features = false, path = "../wasmz-sys", version = "0.2.1" }
+wasmz-sys = { default-features = false, path = "../wasmz-sys", version = "0.2.2" }
 
 
 [features]
