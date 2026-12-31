@@ -1,0 +1,103 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    name: Zig, C API and SQLite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - run: zig build test --summary all
+      - name: Prepare SQLite amalgamation
+        working-directory: tests/sqlite/fixtures/sqlite_wasm
+        run: |
+          curl -fsSL --retry 3 https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip -o sqlite.zip
+          echo "c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782  sqlite.zip" | sha256sum -c -
+          unzip -j sqlite.zip '*/sqlite3.c' '*/sqlite3.h' -d lib
+      - run: zig build test-sqlite -Doptimize=fast --summary all
+
+  cli:
+    name: CLI and WASI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - run: pnpm --dir tests install --frozen-lockfile
+      - run: zig build -Doptimize=safe
+      - run: WASMZ="$PWD/zig-out/bin/wasmz" pnpm --dir tests test
+      - run: scripts/wasi-coverage.sh
+      - run: scripts/wasi-coverage.sh --shared
+
+  bindings:
+    name: Rust bindings and SDK compatibility
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: v0.2.0
+          path: baseline
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - run: zig build clib
+        working-directory: baseline
+      - run: zig build clib
+      - run: zig build sdk --prefix sdk
+      - run: scripts/check-split.sh sdk zig-out baseline/zig-out
+      - run: cargo test --workspace
+      - run: cargo test --workspace --no-default-features
+      - name: Test dynamic linking with and without WASI
+        run: |
+          export WASMZ_SDK="$PWD/sdk" LD_LIBRARY_PATH="$PWD/sdk/lib"
+          cargo test --workspace --features dynamic
+          cargo test --workspace --no-default-features --features dynamic
+
+  component:
+    name: Component validation and Wasmtime comparison
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: bytecodealliance/wasm-tools
+          ref: v1.264.0
+          path: wasm-tools-src
+          sparse-checkout: tests/cli/component-model
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Install reference tools
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-linux.tar.gz -o tools.tar.gz
+          curl -fsSL --retry 3 https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.0/wasmtime-v52.0.0-x86_64-linux.tar.xz -o runtime.tar.xz
+          echo "cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1  tools.tar.gz" | sha256sum -c -
+          echo "40b9eea23f28010d0de957433dd90bb55e00f985a130b96eb4c4255c8328dab7  runtime.tar.xz" | sha256sum -c -
+          tar -xf tools.tar.gz
+          tar -xf runtime.tar.xz
+          echo "$PWD/wasm-tools-1.264.0-x86_64-linux" >> "$GITHUB_PATH"
+          echo "$PWD/wasmtime-v52.0.0-x86_64-linux" >> "$GITHUB_PATH"
+      - run: cargo run --locked --manifest-path scripts/wasi-bindgen/Cargo.toml -- --check
+      - run: zig build clib install
+      - run: python3 scripts/component-spec.py wasm-tools-src/tests/cli/component-model
+      - run: python3 tests/wasi/preview2/compare.py
