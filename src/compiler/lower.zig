@@ -1093,6 +1093,13 @@ pub const Lower = struct {
         return slot;
     }
 
+    fn popReturnValue(self: *Lower) ?Slot {
+        // Standalone instruction sequences have no declared function signature.
+        const frames = self.control_stack.items;
+        if (self.func_n_results == 0 and frames.len > 0 and frames[0].is_function_frame) return null;
+        return self.stack.pop();
+    }
+
     pub fn emitReturnOp(self: *Lower) !void {
         if (self.func_n_results > 1) {
             const start: u32 = @intCast(self.compiled.call_args.items.len);
@@ -1108,7 +1115,7 @@ pub const Lower = struct {
                 .slots_len = self.func_n_results,
             } });
         } else {
-            const value = self.stack.pop();
+            const value = self.popReturnValue();
             try self.emit(.{ .ret = .{ .value = value } });
         }
     }
@@ -1183,14 +1190,24 @@ pub const Lower = struct {
         return &self.control_stack.items[len - 1 - depth];
     }
 
+    // A branch ends the current path. Enclosing operands must survive until
+    // their own end, even when the jump targets a more distant label.
+    fn finishBranch(self: *Lower) LowerError!void {
+        const frame = try self.frame_at_depth(0);
+        try self.truncateToFrame(frame);
+        self.is_unreachable = true;
+    }
+
+    fn truncateToFrame(self: *Lower, frame: *const ControlFrame) LowerError!void {
+        if (self.stack.len() < frame.stack_height) return error.StackUnderflow;
+        self.stack.slots.shrinkRetainingCapacity(frame.stack_height);
+    }
+
     /// Restore the value stack to the height recorded in `frame`, then
     /// push the frame's result slots back (in order: first result at bottom).
     pub fn unwind_stack_to_frame(self: *Lower, frame: *const ControlFrame) !void {
         // Truncate the value stack to the frame's entry height.
-        if (frame.stack_height > self.stack.slots.items.len) {
-            return error.StackUnderflow;
-        }
-        self.stack.slots.shrinkRetainingCapacity(frame.stack_height);
+        try self.truncateToFrame(frame);
         // Push result slots so downstream ops can consume them.
         for (frame.result_slots.items()) |rs| {
             try self.stack.push(self.allocator, rs);
@@ -3207,21 +3224,13 @@ pub const Lower = struct {
                     // This end matches the block that contains the unreachable br/return.
                     self.is_unreachable = false;
                     was_unreachable = true;
-                    // Reset the stack to the frame's entry height before the normal
-                    // end handler tries to pop result values that don't exist.
-                    if (self.control_stack.items.len > 0) {
-                        const frame = &self.control_stack.items[self.control_stack.items.len - 1];
-                        self.stack.slots.shrinkRetainingCapacity(frame.stack_height);
-                    }
-                    // Fall through to normal end handling (but skip result copying).
                 },
                 .else_ => {
                     if (self.unreachable_depth > 0) {
                         return;
                     }
-                    // The then-branch was unreachable but else may be reachable.
                     self.is_unreachable = false;
-                    // Fall through to normal else handling.
+                    was_unreachable = true;
                 },
                 else => return, // skip all other ops in unreachable code
             }
@@ -3385,8 +3394,8 @@ pub const Lower = struct {
                 const frame = &self.control_stack.items[len - 1];
                 frame.has_else = true;
 
-                // Bind then-branch results into result slots before leaving the then-body.
-                {
+                // A terminated then-branch has no fallthrough results to bind.
+                if (!was_unreachable) {
                     const n = frame.result_slots.items().len;
                     var ri: usize = n;
                     while (ri > 0) {
@@ -3394,8 +3403,6 @@ pub const Lower = struct {
                         const src = self.stack.peek() orelse break;
                         try self.bind_label_slot(frame, &frame.result_slots, ri, src, true, true);
                     }
-                }
-                if (!was_unreachable) {
                     try self.mergeCurrentLocalInitIntoFrame(frame);
                 }
 
@@ -3412,7 +3419,7 @@ pub const Lower = struct {
 
                 // Reset the value stack to block-entry height, then re-push param slots
                 // so the else body sees the same inputs as the then body.
-                self.stack.slots.shrinkRetainingCapacity(frame.stack_height);
+                try self.truncateToFrame(frame);
                 for (frame.param_slots.items()) |ps| {
                     try self.stack.push(self.allocator, ps);
                 }
@@ -3427,12 +3434,7 @@ pub const Lower = struct {
                 const frame = try self.frame_at_depth(depth);
                 try self.mergeCurrentLocalInitIntoFrame(frame);
                 _ = try self.emit_branch_to(frame);
-                // After an unconditional br the rest of the block is unreachable;
-                // reset the stack to the frame's height so further ops (up to the
-                // matching end) do not see stale values.
-                const target = @min(frame.stack_height, self.stack.slots.items.len);
-                self.stack.slots.shrinkRetainingCapacity(target);
-                self.is_unreachable = true;
+                try self.finishBranch();
             },
 
             .br_if => |depth| {
@@ -3733,15 +3735,7 @@ pub const Lower = struct {
                     .targets_len = n_indexed,
                 } });
 
-                // After br_table, the rest of the block is unreachable.
-                // Restore the stack to the outermost frame's height.
-                if (self.control_stack.items.len > 0) {
-                    const outermost = self.control_stack.items[0];
-                    self.stack.slots.shrinkRetainingCapacity(outermost.stack_height);
-                } else {
-                    self.stack.slots.shrinkRetainingCapacity(0);
-                }
-                self.is_unreachable = true;
+                try self.finishBranch();
             },
 
             // Locals & constants
@@ -4085,7 +4079,7 @@ pub const Lower = struct {
                     self.is_unreachable = true;
                     return;
                 }
-                const value = self.stack.pop();
+                const value = self.popReturnValue();
 
                 // TCO: if returning the result of a call, convert to return_call
                 // This eliminates the return dispatch by reusing the current frame.
@@ -5522,19 +5516,8 @@ pub const Lower = struct {
                     }
                     self.is_unreachable = false;
                     was_unreachable = true;
-                    if (self.control_stack.items.len > 0) {
-                        const frame = &self.control_stack.items[self.control_stack.items.len - 1];
-                        self.stack.slots.shrinkRetainingCapacity(frame.stack_height);
-                    }
-                    // Fall through to normal end handling.
                 },
-                .else_ => {
-                    if (self.unreachable_depth > 0) {
-                        return true;
-                    }
-                    self.is_unreachable = false;
-                    // Fall through to normal else handling.
-                },
+                .else_ => {}, // lowerOp must see the unreachable then-branch.
                 else => return true, // skip all other ops in unreachable code
             }
         }

@@ -3069,19 +3069,8 @@ fn decodeAndLower(
                 }
                 lower.is_unreachable = false;
                 was_unreachable = true;
-                if (lower.control_stack.items.len > 0) {
-                    const frame = &lower.control_stack.items[lower.control_stack.items.len - 1];
-                    lower.stack.slots.shrinkRetainingCapacity(frame.stack_height);
-                }
-                // Fall through to normal end handling.
             },
-            .else_ => {
-                if (lower.unreachable_depth > 0) {
-                    return code;
-                }
-                lower.is_unreachable = false;
-                // Fall through to normal else handling.
-            },
+            .else_ => {}, // lowerOp must see the unreachable then-branch.
             else => {
                 // Skip all other ops in unreachable code, but must consume operands.
                 consumeOperands(p, code) catch {

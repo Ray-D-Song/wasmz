@@ -98,3 +98,39 @@ test "insertion sort over a short slice" {
         try testing.expectEqual(want, got);
     }
 }
+
+fn expectPreservedOperand(name: []const u8) !void {
+    const wasm = @embedFile("fixtures/unreachable_stack.wasm");
+    for ([_]config_mod.Config{ .{}, .{ .eager_compile = true }, .{ .legacy_exceptions = true } }) |config| {
+        var engine = try engine_mod.Engine.init(testing.allocator, config);
+        defer engine.deinit();
+        var store = try Store.init(testing.allocator, engine, std.Io.Threaded.global_single_threaded.io());
+        defer store.deinit();
+        var arc = try Module.compileArc(engine, wasm);
+        defer if (arc.releaseUnwrap()) |m| {
+            var mm = m;
+            mm.deinit();
+        };
+        var instance = try Instance.init(&store, arc.retain(), Linker.empty);
+        defer instance.deinit();
+
+        for ([_]i32{ 42, 7 }, 0..) |expected, arg| {
+            const result = try instance.call(name, &.{RawVal.from(@as(i32, @intCast(arg)))});
+            const value = result.ok orelse return error.MissingReturnValue;
+            try testing.expectEqual(expected, value.readAs(i32));
+        }
+    }
+}
+
+test "br_table preserves operands below the innermost block" {
+    try expectPreservedOperand("table");
+}
+
+test "br to an outer block preserves operands below the if" {
+    try expectPreservedOperand("branch");
+    try expectPreservedOperand("branch_else");
+}
+
+test "void return in a nested if leaves the fallthrough operand intact" {
+    try expectPreservedOperand("void_return");
+}
