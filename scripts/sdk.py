@@ -1,7 +1,6 @@
 """Package and smoke-test a native SDK on its target platform."""
 import argparse
 import hashlib
-import os
 from pathlib import Path
 import platform
 import re
